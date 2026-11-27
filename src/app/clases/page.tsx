@@ -96,11 +96,6 @@ function ClasesContent() {
   const [selectedBonoForPayment, setSelectedBonoForPayment] = useState<any | null>(null);
   const [isExencionSolicitada, setIsExencionSolicitada] = useState<boolean>(false);
 
-  if (userRole === "profesor") {
-    const teacherTab = tabParam === "bonos" ? "comprar_bono" : tabParam === "openclass" ? "open_classes" : "mis_clases";
-    return <TeacherPortalView initialTab={teacherTab} />;
-  }
-
   // Calendar Days state for Open Class booking (memoized to avoid regenerating on every render)
   const calendarDays = useMemo(() => getUpcomingCalendarDates(30), []);
   const [selectedCalendarDay, setSelectedCalendarDay] = useState<CalendarDayItem>(calendarDays[0]);
@@ -2388,10 +2383,23 @@ function ClasesContent() {
   );
 }
 
+function ClasesRoleRouter() {
+  const searchParams = useSearchParams();
+  const tabParam = searchParams.get("tab");
+  const { userRole } = useStudent();
+
+  if (userRole === "profesor") {
+    const teacherTab = tabParam === "bonos" ? "comprar_bono" : tabParam === "openclass" ? "open_classes" : "mis_clases";
+    return <TeacherPortalView initialTab={teacherTab} />;
+  }
+
+  return <ClasesContent />;
+}
+
 export default function ClasesPage() {
   return (
     <Suspense fallback={<div className="p-12 text-center text-white text-xs">Cargando clases...</div>}>
-      <ClasesContent />
+      <ClasesRoleRouter />
     </Suspense>
   );
 }

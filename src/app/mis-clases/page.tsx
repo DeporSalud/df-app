@@ -49,6 +49,14 @@ import {
 import { calculateBonoExpirationDate } from "@/lib/matriculaService";
 
 export default function MisClasesPage() {
+  const { userRole } = useStudent();
+  if (userRole === "profesor") {
+    return <TeacherPortalView initialTab="mis_clases" />;
+  }
+  return <MisClasesStudentContent />;
+}
+
+function MisClasesStudentContent() {
   const router = useRouter();
   const { userRole, currentStudent, isLoading: isAuthLoading, isAuthenticated, refetchStudents } = useStudent();
 
@@ -63,10 +71,6 @@ export default function MisClasesPage() {
       router.push("/login");
     }
   }, [isAuthLoading, isAuthenticated, router]);
-
-  if (userRole === "profesor") {
-    return <TeacherPortalView initialTab="mis_clases" />;
-  }
 
   const loadAllBookings = async () => {
     if (!currentStudent?.id) return;

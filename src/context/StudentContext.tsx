@@ -170,7 +170,13 @@ const StudentContext = createContext<StudentContextType | undefined>(undefined);
 
 export function StudentProvider({ children }: { children: ReactNode }) {
   const pathname = usePathname();
-  const [userRole, setUserRoleState] = useState<UserRole>("alumno");
+  const [userRole, setUserRoleState] = useState<UserRole>(() => {
+    if (typeof window !== "undefined") {
+      const saved = localStorage.getItem("df_auth_role");
+      if (saved === "profesor" || saved === "alumno") return saved;
+    }
+    return "alumno";
+  });
   const [students, setStudents] = useState<Student[]>(INITIAL_STUDENTS);
   const [teachersList, setTeachersList] = useState<Teacher[]>(() =>
     getInitialTeacherRecords(true)
