@@ -25,7 +25,16 @@ export interface TeacherRecord {
 export const TEACHER_META_MARKER = "DF_TEACHER_META:";
 export const ALT_AUTH_MARKER = "DF_ALT_AUTH:";
 export const PAGOS_META_MARKER = "DF_PAGOS:";
+export const MATRICULA_META_MARKER = "DF_MATRICULA:";
 const REGISTRY_CACHE_KEY = "df_teachers_registry_cache_v2";
+
+export interface StudentMatriculaMeta {
+  exenta: boolean;
+  importe: number;
+  temporada?: string;
+  fecha?: string;
+  origen?: string;
+}
 
 export interface LinkedAltAuth {
   emails?: string[];
@@ -57,13 +66,37 @@ export function toTitleCaseName(text?: string | null): string {
 export function extractCleanAddress(raw?: string | null): string {
   if (!raw) return "";
   let text = raw;
-  for (const marker of [TEACHER_META_MARKER, ALT_AUTH_MARKER, PAGOS_META_MARKER]) {
+  for (const marker of [TEACHER_META_MARKER, ALT_AUTH_MARKER, PAGOS_META_MARKER, MATRICULA_META_MARKER]) {
     const idx = text.indexOf(marker);
     if (idx !== -1) {
       text = text.slice(0, idx).replace(/\|\|\s*$/, "");
     }
   }
   return text.replace(/\|\|\s*$/, "").trim();
+}
+
+export function parseStudentMatriculaMeta(raw?: string | null): StudentMatriculaMeta | null {
+  if (!raw) return null;
+  const idx = raw.indexOf(MATRICULA_META_MARKER);
+  if (idx === -1) return null;
+  const after = raw.slice(idx + MATRICULA_META_MARKER.length);
+  const nextMarkerIdx = after.indexOf("||DF_");
+  const jsonPart = (nextMarkerIdx === -1 ? after : after.slice(0, nextMarkerIdx)).replace(/\|\|\s*$/, "").trim();
+  try {
+    const parsed = JSON.parse(jsonPart);
+    if (parsed && typeof parsed === "object" && typeof parsed.exenta === "boolean") {
+      return {
+        exenta: parsed.exenta,
+        importe: typeof parsed.importe === "number" ? parsed.importe : (parsed.exenta ? 0 : 15),
+        temporada: typeof parsed.temporada === "string" ? parsed.temporada : undefined,
+        fecha: typeof parsed.fecha === "string" ? parsed.fecha : undefined,
+        origen: typeof parsed.origen === "string" ? parsed.origen : undefined,
+      };
+    }
+  } catch {
+    return null;
+  }
+  return null;
 }
 
 export function parseStudentPagosMeta(raw?: string | null): any[] {
@@ -134,7 +167,8 @@ function serializeAddressSegments(
   cleanAddress: string,
   teacherMeta: TeacherMeta | null,
   altAuth: LinkedAltAuth | null,
-  pagosMeta?: any[] | null
+  pagosMeta?: any[] | null,
+  matriculaMeta?: StudentMatriculaMeta | null
 ): string {
   const parts: string[] = [];
   const clean = extractCleanAddress(cleanAddress);
@@ -154,6 +188,15 @@ function serializeAddressSegments(
   if (emails.length > 0 || tokens.length > 0 || ids.length > 0) {
     parts.push(`${ALT_AUTH_MARKER}${JSON.stringify({ emails, tokens, ids })}`);
   }
+  if (matriculaMeta && matriculaMeta.exenta === true) {
+    parts.push(`${MATRICULA_META_MARKER}${JSON.stringify({
+      exenta: true,
+      importe: 0,
+      ...(matriculaMeta.temporada ? { temporada: matriculaMeta.temporada } : {}),
+      ...(matriculaMeta.fecha ? { fecha: matriculaMeta.fecha } : {}),
+      ...(matriculaMeta.origen ? { origen: matriculaMeta.origen } : {}),
+    })}`);
+  }
   const cleanPagos = Array.isArray(pagosMeta) ? pagosMeta.filter((p) => p && typeof p === "object") : [];
   if (cleanPagos.length > 0) {
     parts.push(`${PAGOS_META_MARKER}${JSON.stringify(cleanPagos)}`);
@@ -169,6 +212,7 @@ export function upsertStudentPagoInDireccion(
   const existingMeta = parseTeacherMeta(existingRaw);
   const existingAlt = parseLinkedAltAuth(existingRaw);
   const prevPagos = parseStudentPagosMeta(existingRaw);
+  const existingMatricula = parseStudentMatriculaMeta(existingRaw);
 
   const idx = prevPagos.findIndex(
     (p: any) =>
@@ -181,7 +225,7 @@ export function upsertStudentPagoInDireccion(
   } else {
     nextPagos.unshift(pago);
   }
-  return serializeAddressSegments(clean, existingMeta, existingAlt, nextPagos);
+  return serializeAddressSegments(clean, existingMeta, existingAlt, nextPagos, existingMatricula);
 }
 
 export const DEFAULT_TEACHER_RECORDS: TeacherRecord[] = [

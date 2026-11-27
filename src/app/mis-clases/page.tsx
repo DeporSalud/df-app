@@ -23,7 +23,7 @@ import {
 import Link from "next/link";
 import { supabase } from "@/lib/supabase/client";
 import { useRouter } from "next/navigation";
-import { getTeacherForClassDate } from "@/lib/classScheduleUtils";
+import { getTeacherForClassDate, isOpenClassCuadrante } from "@/lib/classScheduleUtils";
 import { useStudent } from "@/context/StudentContext";
 import AppModal, { ModalState } from "@/components/AppModal";
 import { logActivity } from "@/lib/activityLogger";
@@ -82,10 +82,7 @@ export default function MisClasesPage() {
       const regularList = assigned
         .map((a: any) => a.clases_cuadrante)
         .filter(Boolean)
-        .filter((c: any) => 
-          !c.nombre_clase.toUpperCase().includes("OPEN CLASS") &&
-          !c.nombre_clase.toUpperCase().includes("FORMACI")
-        );
+        .filter((c: any) => !isOpenClassCuadrante(c));
       setMyRegularClasses(regularList);
     } else {
       setMyRegularClasses([]);

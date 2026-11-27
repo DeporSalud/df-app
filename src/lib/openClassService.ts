@@ -2,7 +2,7 @@ import { supabase } from "@/lib/supabase/client";
 import { getMadridHoursRemaining, getMadridDayRangeUTC, toMadridDate } from "@/lib/timezones";
 import { publishSyncEvent } from "./syncEventBus";
 import { logActivity } from "@/lib/activityLogger";
-import { getTeacherForClassDate } from "@/lib/classScheduleUtils";
+import { getTeacherForClassDate, isOpenClassCuadrante } from "@/lib/classScheduleUtils";
 export function isTeacherProfile(student?: any, emailOrId?: string, userRole?: string): boolean {
   if (!student && !emailOrId && !userRole) return false;
   const plan = (student?.plan_activo || "").toLowerCase();
@@ -1139,10 +1139,8 @@ export async function syncReservasFromSupabase(): Promise<OpenClassReserva[]> {
       }
       if (!c) continue;
 
-      const isOC = 
-        (c.nombre_clase || "").toUpperCase().includes("OPEN") ||
-        (c.nombre_clase || "").toUpperCase().includes("FORMACI") ||
-        c.tipo_clase === "Open Class" ||
+      const isOC =
+        isOpenClassCuadrante(c) ||
         DEFAULT_STUDIO2_OPEN_CLASSES.some(def => def.id === normClassId) ||
         Boolean(LEGACY_ID_MAP[row.clase_id]);
 

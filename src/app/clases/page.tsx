@@ -37,6 +37,7 @@ import {
   isClassActiveOnDate,
   isSingleDateClassExpired,
   getTeacherForClassDate,
+  isOpenClassCuadrante,
 } from "@/lib/classScheduleUtils";
 import { useStudent } from "@/context/StudentContext";
 import AppModal, { ModalState } from "@/components/AppModal";
@@ -282,8 +283,7 @@ function ClasesContent() {
           .filter(c => 
             normalizeDay(c.dia_semana) === normalizeDay(selectedDay) &&
             !isSingleDateClassExpired(c) &&
-            !c.nombre_clase.toUpperCase().includes("OPEN CLASS") &&
-            !c.nombre_clase.toUpperCase().includes("FORMACI")
+            !isOpenClassCuadrante(c)
           )
           .map(c => ({ ...c, raw_profesor: c.profesor, profesor: getTeacherForClassDate(c) }));
         setClases(regularesList);
@@ -292,24 +292,18 @@ function ClasesContent() {
           .filter(c => 
             normalizeDay(c.dia_semana) === normalizeDay(selectedDay) &&
             !isSingleDateClassExpired(c) &&
-            !c.nombre_clase.toUpperCase().includes("OPEN CLASS") &&
-            !c.nombre_clase.toUpperCase().includes("FORMACI")
+            !isOpenClassCuadrante(c)
           )
           .map(c => ({ ...c, raw_profesor: c.profesor, profesor: getTeacherForClassDate(c) }));
         setClases(regularesList);
       }
 
-      // 2. Open Classes are EXCLUSIVELY in Studio 2 (Paseo Castilla)
-      const { data: studio2Classes } = await supabase
+      // 2. Open Classes (all classes marked as Open Class / Formación Rotativa)
+      const { data: allCuadranteClasses } = await supabase
         .from("clases_cuadrante")
-        .select("*")
-        .in("sede", ["castilla", "alcorcon"]);
+        .select("*");
 
-      let openList = (studio2Classes || []).filter(c => 
-        c.tipo_clase === "Open Class" || 
-        c.nombre_clase.toUpperCase().includes("OPEN CLASS") ||
-        c.nombre_clase.toUpperCase().includes("FORMACI")
-      );
+      let openList = (allCuadranteClasses || []).filter(c => isOpenClassCuadrante(c));
 
       if (openList.length > 0) {
         setOpenClasses(openList);
@@ -318,11 +312,15 @@ function ClasesContent() {
       if (currentStudent?.id) {
         const { data: assigned } = await supabase
           .from("alumnos_clases")
-          .select("clase_id")
+          .select("clase_id, clases_cuadrante(id, nombre_clase, profesor)")
           .eq("alumno_id", currentStudent.id);
         
         if (assigned) {
-          setAssignedClassIds(assigned.map(a => a.clase_id));
+          setAssignedClassIds(
+            assigned
+              .filter((a: any) => !a?.clases_cuadrante || !isOpenClassCuadrante(a.clases_cuadrante))
+              .map(a => a.clase_id)
+          );
         }
       }
 
@@ -342,8 +340,7 @@ function ClasesContent() {
         .filter(c => 
           normalizeDay(c.dia_semana) === normalizeDay(selectedDay) &&
           !isSingleDateClassExpired(c) &&
-          !c.nombre_clase.toUpperCase().includes("OPEN CLASS") &&
-          !c.nombre_clase.toUpperCase().includes("FORMACI")
+          !isOpenClassCuadrante(c)
         )
         .map(c => ({ ...c, raw_profesor: c.profesor, profesor: getTeacherForClassDate(c) }));
       setClases(filtered);
@@ -388,22 +385,6 @@ function ClasesContent() {
 
   const handleOpenBookingModal = (clase: any) => {
     if (!currentStudent?.id) return;
-
-    const isRotativa = 
-      clase.nombre_clase?.toUpperCase().includes("ROTAT") || 
-      clase.profesor?.toUpperCase().includes("ROTAT") ||
-      (clase.tipo_clase || "").toUpperCase().includes("ROTAT");
-
-    if (isRotativa) {
-      setModal({
-        isOpen: true,
-        title: "ℹ️ Formación Rotativa",
-        message: "Las clases de Formación Rotativa no se pueden reservar desde la app.\n\nPara consultar disponibilidad o reservar tu plaza, dirígete a recepción de la escuela o contacta por WhatsApp.",
-        type: "info",
-        confirmText: "Entendido"
-      });
-      return;
-    }
 
     // Check minimum attendance (4 students) & 5-hour cutoff rule
     const sessionStatus = getOpenClassSessionStatus(
@@ -953,7 +934,7 @@ function ClasesContent() {
           isTeacher: calc?.exemptionType === "teacher",
           isRegularStudent: calc?.exemptionType === "regular",
           isPromo: calc?.exemptionType === "promo_septiembre" || isPromoSeptiembreBono(selectedBonoForPayment.id),
-          isExencionSolicitada: Boolean(isExencionSolicitada),
+          isExencionSolicitada: Boolean(isExencionSolicitada) || calc?.exemptionType === "exencion_recepcion",
           calculatedPrice: calc?.bonoPrice,
           payMethod,
         })
@@ -1419,12 +1400,7 @@ function ClasesContent() {
                           );
                         })()}
 
-                        {isRotativa ? (
-                          <span className="text-xs font-bold text-amber-300 bg-amber-500/15 px-3.5 py-2 rounded-xl border border-amber-500/30 flex items-center gap-1.5 shadow-sm">
-                            <Lock size={14} className="text-amber-400 shrink-0" />
-                            <span>Inscripción en Recepción (No reservable en app)</span>
-                          </span>
-                        ) : isReservedForThisDate ? (
+                        {isReservedForThisDate ? (
                           <div className="flex items-center gap-2 flex-wrap">
                             <span className="text-xs font-bold text-emerald-400 bg-emerald-500/15 px-3.5 py-1.5 rounded-xl border border-emerald-500/30 flex items-center gap-1.5">
                               <CheckCircle2 size={15} />
@@ -1747,6 +1723,27 @@ function ClasesContent() {
                 );
               }
 
+              if (testCalc.exemptionType === "exencion_recepcion") {
+                return (
+                  <div className="p-3.5 rounded-2xl bg-emerald-500/10 border border-emerald-500/25 flex items-center justify-between text-xs text-emerald-400 shadow-sm">
+                    <div className="flex items-center gap-2.5">
+                      <CheckCircle2 size={20} className="shrink-0 text-emerald-400" />
+                      <div>
+                        <span className="font-bold block text-white text-xs">
+                          Matrícula Anual: <span className="text-emerald-400 font-mono">0,00€ (Exenta en Recepción)</span>
+                        </span>
+                        <span className="text-[11px] text-slate-300">
+                          Tu ficha tiene aplicada la exención oficial de matrícula (0,00 €). Solo abonas el importe neto del bono elegido.
+                        </span>
+                      </div>
+                    </div>
+                    <span className="text-[10px] bg-emerald-500/20 text-emerald-300 font-extrabold px-2.5 py-1 rounded-full uppercase tracking-wider shrink-0">
+                      0€ Matrícula
+                    </span>
+                  </div>
+                );
+              }
+
               if (testCalc.exemptionType === "repeat_buyer") {
                 return (
                   <div className="p-3.5 rounded-2xl bg-emerald-500/10 border border-emerald-500/25 flex items-center justify-between text-xs text-emerald-400 shadow-sm">
@@ -1814,7 +1811,7 @@ function ClasesContent() {
                 const itemCalc = getBonoCalculation(bono);
                 const buttonText = itemCalc?.exemptionType === "clase_suelta"
                   ? `Comprar Clase Suelta (${itemCalc.totalToPay.toFixed(2).replace(".", ",")} €) • Sin Matrícula`
-                  : itemCalc?.exemptionType === "regular"
+                  : itemCalc?.exemptionType === "regular" || itemCalc?.exemptionType === "exencion_recepcion"
                   ? `Comprar Bono (${bono.precio}) • Matrícula 0€`
                   : itemCalc?.exemptionType === "teacher"
                   ? `Comprar Bono Docente (${itemCalc.totalToPay.toFixed(2)} €)`
@@ -1841,6 +1838,11 @@ function ClasesContent() {
                           {itemCalc?.exemptionType === "regular" && (
                             <span className="text-[9px] font-bold text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded border border-emerald-500/20">
                               0€ MATRÍCULA (REGULAR)
+                            </span>
+                          )}
+                          {itemCalc?.exemptionType === "exencion_recepcion" && (
+                            <span className="text-[9px] font-bold text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded border border-emerald-500/20">
+                              0€ MATRÍCULA (EXENTO)
                             </span>
                           )}
                           {itemCalc?.exemptionType === "teacher" && (
@@ -1877,6 +1879,8 @@ function ClasesContent() {
                           <span className="text-emerald-400 font-semibold">✓ Matrícula: 0,00€ (Sesión puntual sin matrícula)</span>
                         ) : itemCalc?.exemptionType === "regular" ? (
                           <span className="text-emerald-400 font-semibold">✓ Matrícula Anual: 0,00€ (Exenta por ser alumno de Clases Regulares)</span>
+                        ) : itemCalc?.exemptionType === "exencion_recepcion" ? (
+                          <span className="text-emerald-400 font-semibold">✓ Matrícula Anual: 0,00€ (Exenta en Recepción)</span>
                         ) : itemCalc?.exemptionType === "teacher" ? (
                           <span className="text-emerald-400 font-semibold">✓ Matrícula Anual: 0,00€ (Exenta por perfil Docente)</span>
                         ) : itemCalc?.exemptionType === "october_renewal_50" ? (
@@ -2081,6 +2085,8 @@ function ClasesContent() {
                             ? "Promoción Especial Septiembre • Matrícula 100% Gratuita"
                             : calc.exemptionType === "regular"
                             ? "Abonada al formalizar el alta regular"
+                            : calc.exemptionType === "exencion_recepcion"
+                            ? "Exención de matrícula aplicada en Recepción (0,00 €)"
                             : calc.exemptionType === "teacher"
                             ? "Exención para claustro de profesores"
                             : "Abonada previamente esta temporada"}
@@ -2098,6 +2104,8 @@ function ClasesContent() {
                         ? "0,00€ (Matrícula Gratuita)"
                         : calc.exemptionType === "regular"
                         ? (isExencionSolicitada ? "0,00€ (Exención Dirección)" : "0,00€ (Exenta por Clases Regulares)")
+                        : calc.exemptionType === "exencion_recepcion"
+                        ? "0,00€ (Exento en Recepción)"
                         : calc.exemptionType === "teacher"
                         ? "0,00€ (Exenta por perfil Docente)"
                         : "0,00€ (Abonada)"}

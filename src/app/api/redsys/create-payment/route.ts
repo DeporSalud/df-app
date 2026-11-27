@@ -8,12 +8,14 @@ import {
   isTeacherProfile,
   isRegularClassStudent,
   hasPaidSeasonMatricula,
+  isStudentMatriculaExenta,
   hasPurchasedSeptemberBono,
   hasPaidOctoberRenewal,
   isPromoSeptiembreBono,
   isPromoSeptiembreActive,
   isClaseSueltaBono,
 } from "@/lib/matriculaService";
+import { isOpenClassCuadrante } from "@/lib/classScheduleUtils";
 
 interface BonoDefinition {
   id: string;
@@ -142,7 +144,7 @@ export async function POST(req: NextRequest) {
       calculatedPrice,
       payMethod, // optional: 'z' for Bizum, 'T' for Card, or undefined for all
     } = body;
-    const exencionAutorizada = Boolean(isExencionSolicitada);
+    let exencionAutorizada = Boolean(isExencionSolicitada);
 
     const idClean = (bonoId || "").toLowerCase().trim();
 
@@ -265,17 +267,25 @@ function isValidUUID(str?: string | null): boolean {
           // Matrícula exenta si tiene clases regulares asignadas
           const { data: enrollments } = await supabase
             .from("alumnos_clases")
-            .select("clase_id")
+            .select("clase_id, clases_cuadrante(id, nombre_clase, profesor)")
             .eq("alumno_id", dbStudent.id);
 
           const hasEnrollments = Array.isArray(enrollments) && enrollments.length > 0;
           const assignedIds = hasEnrollments
-            ? enrollments.map((e: any) => e.clase_id)
+            ? enrollments
+                .filter((e: any) => !e?.clases_cuadrante || !isOpenClassCuadrante(e.clases_cuadrante))
+                .map((e: any) => e.clase_id)
             : [];
 
           isRegular = isRegularClassStudent(dbStudent, {
             assignedClassIds: assignedIds,
           });
+
+          // Exención de matrícula a 0,00 € registrada en Recepción
+          if (isStudentMatriculaExenta(dbStudent)) {
+            exencionAutorizada = true;
+            isAlreadyPaid = true;
+          }
 
           // Ya pagada esta temporada
           if (hasPaidSeasonMatricula(dbStudent)) {

@@ -17,6 +17,7 @@ import {
   getAllTeachersInSchedule,
   getTeacherForClassDate,
   isClassActiveOnDate,
+  isOpenClassCuadrante,
 } from "@/lib/classScheduleUtils";
 import { 
   getUpcomingCalendarDates, 
@@ -159,13 +160,8 @@ const getMonthNameSpanish = (monthStr: string) => {
 
 const isOpenClass = (clase: any) => {
   if (!clase) return false;
-  const nameUpper = (clase.nombre_clase || "").toUpperCase();
-  const typeUpper = (clase.tipo_clase || "").toUpperCase();
   return (
-    typeUpper.includes("OPEN") || 
-    nameUpper.includes("OPEN") || 
-    nameUpper.includes("FORMACI") || 
-    nameUpper.includes("ROTAT") ||
+    isOpenClassCuadrante(clase) ||
     Boolean(DEFAULT_STUDIO2_OPEN_CLASSES?.some((def: any) => def.id === clase.id)) ||
     Boolean(LEGACY_ID_MAP?.[clase.id])
   );
@@ -918,22 +914,6 @@ export default function TeacherPortalView({ initialTab = "mis_clases" }: { initi
         title: "Solo Open Classes",
         message: "En el portal de profesores solo está permitido reservar plazas en sesiones de Open Class. Las clases regulares no admiten reservas.",
         type: "warning",
-        confirmText: "Entendido"
-      });
-      return;
-    }
-
-    const isRotativa = 
-      clase.nombre_clase?.toUpperCase().includes("ROTAT") || 
-      clase.profesor?.toUpperCase().includes("ROTAT") ||
-      (clase.tipo_clase || "").toUpperCase().includes("ROTAT");
-
-    if (isRotativa) {
-      setModal({
-        isOpen: true,
-        title: "ℹ️ Formación Rotativa",
-        message: "Las clases de Formación Rotativa no se pueden reservar desde el portal. Para inscribirte, por favor consulta directamente en recepción.",
-        type: "info",
         confirmText: "Entendido"
       });
       return;
@@ -2100,20 +2080,6 @@ export default function TeacherPortalView({ initialTab = "mis_clases" }: { initi
 
                             <div className="flex items-center gap-2 self-end sm:self-auto shrink-0">
                               {(() => {
-                                const isRotativa = 
-                                  clase.nombre_clase?.toUpperCase().includes("ROTAT") || 
-                                  clase.profesor?.toUpperCase().includes("ROTAT") ||
-                                  (clase.tipo_clase || "").toUpperCase().includes("ROTAT");
-
-                                if (isRotativa) {
-                                  return (
-                                    <span className="px-3.5 py-2 rounded-xl text-xs font-bold text-amber-300 bg-amber-500/15 border border-amber-500/30 flex items-center gap-1.5 shadow-sm">
-                                      <Lock size={13} className="text-amber-400" />
-                                      <span>Inscripción en Recepción</span>
-                                    </span>
-                                  );
-                                }
-
                                 if (isBooked) {
                                   return (
                                     <div className="flex items-center gap-2">
