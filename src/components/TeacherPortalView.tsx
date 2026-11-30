@@ -195,7 +195,7 @@ export default function TeacherPortalView({ initialTab = "mis_clases" }: { initi
   const [classViewTab, setClassViewTab] = useState<"pase_lista" | "dias_asistencia">("pase_lista");
   
   // Open Classes & Calendar State
-  const calendarDays = getUpcomingCalendarDates(30);
+  const calendarDays = getUpcomingCalendarDates(45);
   const [selectedCalendarDay, setSelectedCalendarDay] = useState<CalendarDayItem>(calendarDays[0]);
   const [allOpenClasses, setAllOpenClasses] = useState<any[]>([]);
   const [openClassReservasVersion, setOpenClassReservasVersion] = useState<number>(0);
@@ -203,7 +203,7 @@ export default function TeacherPortalView({ initialTab = "mis_clases" }: { initi
   // Unified calendar sessions for ANY class (Regulares y Open Class)
   const currentClassSessions = useMemo(() => {
     if (!selectedClase) return [];
-    return getUpcomingSessionsForClass(selectedClase, 12, "2026-09-07");
+    return getUpcomingSessionsForClass(selectedClase, 12);
   }, [selectedClase?.id, selectedClase?.dia_semana, openClassReservasVersion]);
   
   // Checkout

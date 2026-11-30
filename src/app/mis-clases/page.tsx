@@ -125,10 +125,13 @@ function MisClasesStudentContent() {
       return;
     }
 
+    const isCortesiaSlot = Boolean(reserva.es_cortesia);
     setModal({
       isOpen: true,
       title: "¿Cancelar Reserva?",
-      message: `¿Estás seguro de que deseas cancelar tu reserva para la sesión de "${reserva.nombre_clase}" del ${reserva.fecha_formateada}?\n\nAl cancelar con al menos 5 horas de antelación, se reembolsará automáticamente 1 clase a tu saldo de bono.`,
+      message: isCortesiaSlot
+        ? `¿Estás seguro de que deseas cancelar tu reserva gratuita/recuperación para la sesión de "${reserva.nombre_clase}" del ${reserva.fecha_formateada}?\n\nSe liberará tu plaza en el aforo de la clase.`
+        : `¿Estás seguro de que deseas cancelar tu reserva para la sesión de "${reserva.nombre_clase}" del ${reserva.fecha_formateada}?\n\nAl cancelar con al menos 5 horas de antelación, se reembolsará automáticamente 1 clase a tu saldo de bono.`,
       type: "warning",
       showCancel: true,
       confirmText: "Sí, Cancelar Reserva",
@@ -157,6 +160,7 @@ function MisClasesStudentContent() {
 
       // 1. Delete specific session enrollment from alumnos_clases in Supabase FIRST and verify count > 0
       let deletedInDb = false;
+      let wasCortesiaDb = Boolean(reserva.es_cortesia);
       if (reserva.clase_id && currentStudent.id && reserva.fecha_iso) {
         const delResult = await deleteAlumnosClasesBySessionDate(
           currentStudent.id,
@@ -164,6 +168,7 @@ function MisClasesStudentContent() {
           reserva.fecha_iso
         );
         deletedInDb = Boolean(delResult.success && delResult.count > 0);
+        if (delResult.wasCortesia) wasCortesiaDb = true;
       }
 
       // 2. Mark cancelled in local cache
@@ -174,9 +179,9 @@ function MisClasesStudentContent() {
         return;
       }
 
-      // 3. Refund 1 class to student's bono ONLY if Supabase confirmed row deletion (count > 0)
+      // 3. Refund 1 class to student's bono ONLY if Supabase confirmed row deletion (count > 0) AND it was NOT a 0€ courtesy slot
       const hasUnlimited = currentStudent.plan_activo?.toLowerCase().includes("ilimitad");
-      if (!hasUnlimited) {
+      if (!hasUnlimited && !wasCortesiaDb) {
         const { data: freshDbStudent } = await supabase
           .from("alumnos")
           .select("clases_restantes")
@@ -198,7 +203,9 @@ function MisClasesStudentContent() {
       logActivity({
         origen: "alumno",
         tipo_evento: "reserva_bono",
-        descripcion: `Cancelación de reserva de Open Class para el ${reserva.fecha_formateada}: "${reserva.nombre_clase}" (Se reembolsa 1 clase al bono)`,
+        descripcion: wasCortesiaDb
+          ? `Cancelación de reserva gratuita/recuperación de Open Class para el ${reserva.fecha_formateada}: "${reserva.nombre_clase}" (Plaza liberada)`
+          : `Cancelación de reserva de Open Class para el ${reserva.fecha_formateada}: "${reserva.nombre_clase}" (Se reembolsa 1 clase al bono)`,
         usuario_afectado: currentStudent.nombre_completo,
         sede: formatSedeName(reserva.sede)
       });
@@ -206,7 +213,9 @@ function MisClasesStudentContent() {
       setModal({
         isOpen: true,
         title: "✓ Reserva Cancelada",
-        message: `Has cancelado tu reserva para la sesión de "${reserva.nombre_clase}" del ${reserva.fecha_formateada}.\n\nSe ha devuelto 1 clase a tu saldo de bono.`,
+        message: wasCortesiaDb
+          ? `Has cancelado tu reserva para la sesión de "${reserva.nombre_clase}" del ${reserva.fecha_formateada}.\n\nSe ha liberado tu plaza en el aforo.`
+          : `Has cancelado tu reserva para la sesión de "${reserva.nombre_clase}" del ${reserva.fecha_formateada}.\n\nSe ha devuelto 1 clase a tu saldo de bono.`,
         type: "success",
         confirmText: "Entendido"
       });
@@ -352,7 +361,7 @@ function MisClasesStudentContent() {
                         >
                           <div className="flex justify-between items-start gap-2">
                             <div>
-                              <div className="flex items-center gap-1.5 mb-1">
+                              <div className="flex items-center gap-1.5 mb-1 flex-wrap">
                                 <span className="text-[10px] font-bold uppercase tracking-wider text-amber-400 bg-amber-500/20 px-2.5 py-0.5 rounded-full border border-amber-500/30 flex items-center gap-1">
                                   <Flame size={11} />
                                   Open Class
@@ -360,6 +369,11 @@ function MisClasesStudentContent() {
                                 <span className="text-[10px] font-bold text-emerald-400 bg-emerald-500/15 px-2.5 py-0.5 rounded-full border border-emerald-500/30">
                                   ✓ Plaza Confirmada
                                 </span>
+                                {reserva.es_cortesia && (
+                                  <span className="text-[10px] font-bold text-cyan-300 bg-cyan-500/15 px-2.5 py-0.5 rounded-full border border-cyan-500/30">
+                                    Recuperación / Cortesía (0 €)
+                                  </span>
+                                )}
                               </div>
 
                               <h3 className="text-lg font-[family-name:var(--font-heading)] text-white tracking-wide">
@@ -397,7 +411,7 @@ function MisClasesStudentContent() {
                                 className="text-[11px] font-bold text-rose-400 hover:text-rose-300 bg-rose-500/10 hover:bg-rose-500/20 px-3 py-1.5 rounded-xl border border-rose-500/20 transition-all flex items-center gap-1 cursor-pointer"
                               >
                                 <Trash2 size={13} />
-                                <span>Cancelar Reserva (Devolver 1 clase)</span>
+                                <span>{reserva.es_cortesia ? "Cancelar Reserva" : "Cancelar Reserva (Devolver 1 clase)"}</span>
                               </button>
                             </div>
                           ) : (

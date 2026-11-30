@@ -97,7 +97,7 @@ function ClasesContent() {
   const [isExencionSolicitada, setIsExencionSolicitada] = useState<boolean>(false);
 
   // Calendar Days state for Open Class booking (memoized to avoid regenerating on every render)
-  const calendarDays = useMemo(() => getUpcomingCalendarDates(30), []);
+  const calendarDays = useMemo(() => getUpcomingCalendarDates(45), []);
   const [selectedCalendarDay, setSelectedCalendarDay] = useState<CalendarDayItem>(calendarDays[0]);
 
   // Selected session to book modal state
@@ -482,9 +482,11 @@ function ClasesContent() {
             cancelarReservaOpenClass(targetLocal.id);
           }
 
+          const wasCortesiaSlot = Boolean(delResult.wasCortesia || targetLocal?.es_cortesia);
+
           if (delResult.success && delResult.count > 0) {
             const hasUnlimited = currentStudent.plan_activo?.toLowerCase().includes("ilimitad");
-            if (!hasUnlimited) {
+            if (!hasUnlimited && !wasCortesiaSlot) {
               const { data: freshDbStudent } = await supabase
                 .from("alumnos")
                 .select("clases_restantes")
@@ -506,7 +508,9 @@ function ClasesContent() {
             logActivity({
               origen: "alumno",
               tipo_evento: "reserva_bono",
-              descripcion: `Cancelación de reserva de Open Class (${cleanDate}): "${clase.nombre_clase}" (Reembolso +1 clase)`,
+              descripcion: wasCortesiaSlot
+                ? `Cancelación de reserva gratuita/recuperación de Open Class (${cleanDate}): "${clase.nombre_clase}" (Plaza liberada)`
+                : `Cancelación de reserva de Open Class (${cleanDate}): "${clase.nombre_clase}" (Reembolso +1 clase)`,
               usuario_afectado: currentStudent.nombre_completo,
               sede: formatSedeName(clase.sede)
             });
@@ -519,7 +523,9 @@ function ClasesContent() {
           setModal({
             isOpen: true,
             title: "✓ Reserva Cancelada",
-            message: `Has cancelado tu reserva para "${clase.nombre_clase}". Se ha devuelto 1 clase a tu saldo de bono.`,
+            message: wasCortesiaSlot
+              ? `Has cancelado tu reserva de recuperación/cortesía para "${clase.nombre_clase}". Se ha liberado la plaza.`
+              : `Has cancelado tu reserva para "${clase.nombre_clase}". Se ha devuelto 1 clase a tu saldo de bono.`,
             type: "success",
             confirmText: "Entendido"
           });

@@ -26,6 +26,7 @@ export const TEACHER_META_MARKER = "DF_TEACHER_META:";
 export const ALT_AUTH_MARKER = "DF_ALT_AUTH:";
 export const PAGOS_META_MARKER = "DF_PAGOS:";
 export const MATRICULA_META_MARKER = "DF_MATRICULA:";
+export const BONO_META_MARKER = "DF_BONO_META:";
 const REGISTRY_CACHE_KEY = "df_teachers_registry_cache_v2";
 
 export interface StudentMatriculaMeta {
@@ -34,6 +35,15 @@ export interface StudentMatriculaMeta {
   temporada?: string;
   fecha?: string;
   origen?: string;
+}
+
+export interface StudentBonoMeta {
+  ultimo_importe: number;
+  es_cortesia: boolean;
+  tipo_bono?: string;
+  total_clases?: number;
+  fecha?: string;
+  motivo?: string;
 }
 
 export interface LinkedAltAuth {
@@ -66,13 +76,38 @@ export function toTitleCaseName(text?: string | null): string {
 export function extractCleanAddress(raw?: string | null): string {
   if (!raw) return "";
   let text = raw;
-  for (const marker of [TEACHER_META_MARKER, ALT_AUTH_MARKER, PAGOS_META_MARKER, MATRICULA_META_MARKER]) {
+  for (const marker of [TEACHER_META_MARKER, ALT_AUTH_MARKER, PAGOS_META_MARKER, MATRICULA_META_MARKER, BONO_META_MARKER]) {
     const idx = text.indexOf(marker);
     if (idx !== -1) {
       text = text.slice(0, idx).replace(/\|\|\s*$/, "");
     }
   }
   return text.replace(/\|\|\s*$/, "").trim();
+}
+
+export function parseStudentBonoMeta(raw?: string | null): StudentBonoMeta | null {
+  if (!raw) return null;
+  const idx = raw.indexOf(BONO_META_MARKER);
+  if (idx === -1) return null;
+  const after = raw.slice(idx + BONO_META_MARKER.length);
+  const nextMarkerIdx = after.indexOf("||DF_");
+  const jsonPart = (nextMarkerIdx === -1 ? after : after.slice(0, nextMarkerIdx)).replace(/\|\|\s*$/, "").trim();
+  try {
+    const parsed = JSON.parse(jsonPart);
+    if (parsed && typeof parsed === "object" && typeof parsed.ultimo_importe === "number") {
+      return {
+        ultimo_importe: parsed.ultimo_importe,
+        es_cortesia: Boolean(parsed.es_cortesia || parsed.ultimo_importe === 0),
+        tipo_bono: typeof parsed.tipo_bono === "string" ? parsed.tipo_bono : undefined,
+        total_clases: typeof parsed.total_clases === "number" ? parsed.total_clases : undefined,
+        fecha: typeof parsed.fecha === "string" ? parsed.fecha : undefined,
+        motivo: typeof parsed.motivo === "string" ? parsed.motivo : undefined,
+      };
+    }
+  } catch {
+    return null;
+  }
+  return null;
 }
 
 export function parseStudentMatriculaMeta(raw?: string | null): StudentMatriculaMeta | null {
@@ -168,7 +203,8 @@ function serializeAddressSegments(
   teacherMeta: TeacherMeta | null,
   altAuth: LinkedAltAuth | null,
   pagosMeta?: any[] | null,
-  matriculaMeta?: StudentMatriculaMeta | null
+  matriculaMeta?: StudentMatriculaMeta | null,
+  bonoMeta?: StudentBonoMeta | null
 ): string {
   const parts: string[] = [];
   const clean = extractCleanAddress(cleanAddress);
@@ -197,6 +233,16 @@ function serializeAddressSegments(
       ...(matriculaMeta.origen ? { origen: matriculaMeta.origen } : {}),
     })}`);
   }
+  if (bonoMeta && typeof bonoMeta.ultimo_importe === "number") {
+    parts.push(`${BONO_META_MARKER}${JSON.stringify({
+      ultimo_importe: bonoMeta.ultimo_importe,
+      es_cortesia: Boolean(bonoMeta.es_cortesia || bonoMeta.ultimo_importe === 0),
+      ...(bonoMeta.tipo_bono ? { tipo_bono: bonoMeta.tipo_bono } : {}),
+      ...(typeof bonoMeta.total_clases === "number" ? { total_clases: bonoMeta.total_clases } : {}),
+      ...(bonoMeta.fecha ? { fecha: bonoMeta.fecha } : {}),
+      ...(bonoMeta.motivo ? { motivo: bonoMeta.motivo } : {}),
+    })}`);
+  }
   const cleanPagos = Array.isArray(pagosMeta) ? pagosMeta.filter((p) => p && typeof p === "object") : [];
   if (cleanPagos.length > 0) {
     parts.push(`${PAGOS_META_MARKER}${JSON.stringify(cleanPagos)}`);
@@ -213,6 +259,7 @@ export function upsertStudentPagoInDireccion(
   const existingAlt = parseLinkedAltAuth(existingRaw);
   const prevPagos = parseStudentPagosMeta(existingRaw);
   const existingMatricula = parseStudentMatriculaMeta(existingRaw);
+  const existingBono = parseStudentBonoMeta(existingRaw);
 
   const idx = prevPagos.findIndex(
     (p: any) =>
@@ -225,7 +272,7 @@ export function upsertStudentPagoInDireccion(
   } else {
     nextPagos.unshift(pago);
   }
-  return serializeAddressSegments(clean, existingMeta, existingAlt, nextPagos, existingMatricula);
+  return serializeAddressSegments(clean, existingMeta, existingAlt, nextPagos, existingMatricula, existingBono);
 }
 
 export const DEFAULT_TEACHER_RECORDS: TeacherRecord[] = [
