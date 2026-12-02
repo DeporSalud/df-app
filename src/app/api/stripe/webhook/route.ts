@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { stripe } from "@/lib/stripe";
 import { createClient } from "@supabase/supabase-js";
+import { isRegularClassStudent } from "@/lib/matriculaService";
 import { withPaymentFulfillmentLock, computeNewBonoBalance } from "@/lib/paymentFulfillmentLock";
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || "https://wjnoawmefdurqqjwqdmi.supabase.co";
@@ -79,7 +80,7 @@ export async function POST(req: NextRequest) {
           if (studentId) {
             const { data } = await supabase
               .from("alumnos")
-              .select("id, clases_restantes, plan_activo, creado_en")
+              .select("id, clases_restantes, plan_activo, creado_en, alumnos_clases(clase_id, asignado_en, clases_cuadrante(id, nombre_clase, profesor))")
               .eq("id", studentId)
               .maybeSingle();
             student = data;
@@ -89,7 +90,7 @@ export async function POST(req: NextRequest) {
           if (!student && resolvedEmail && resolvedEmail.includes("@")) {
             const { data } = await supabase
               .from("alumnos")
-              .select("id, clases_restantes, plan_activo, creado_en")
+              .select("id, clases_restantes, plan_activo, creado_en, alumnos_clases(clase_id, asignado_en, clases_cuadrante(id, nombre_clase, profesor))")
               .neq("sede", "pilates")
               .ilike("email", resolvedEmail)
               .limit(1)
@@ -98,15 +99,16 @@ export async function POST(req: NextRequest) {
             if (student) targetStudentId = student.id;
           }
 
-          // 3. Update Student Balance with expiration-aware calculation
+          // 3. Update Student Balance with expiration-aware calculation (preserving regular plan if hybrid)
           if (student && targetStudentId) {
             const { updatedBalance } = computeNewBonoBalance(student, count);
             const purchaseNowISO = new Date().toISOString();
+            const keepRegularPlan = isRegularClassStudent(student);
 
             const { error: updateErr } = await supabase
               .from("alumnos")
               .update({
-                plan_activo: bonoName || "Bono de Clases",
+                ...(keepRegularPlan ? {} : { plan_activo: bonoName || "Bono de Clases" }),
                 clases_restantes: updatedBalance,
                 creado_en: purchaseNowISO,
               })

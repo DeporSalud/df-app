@@ -7,9 +7,9 @@ import {
   decodeMerchantParameters,
   normalizeBase64,
 } from "@/lib/redsys";
-import { isPromoSeptiembreBono, getCurrentSeason, addOneCalendarMonthMadrid } from "@/lib/matriculaService";
+import { isPromoSeptiembreBono, getCurrentSeason, addOneCalendarMonthMadrid, isRegularClassStudent } from "@/lib/matriculaService";
 import { withPaymentFulfillmentLock, computeNewBonoBalance } from "@/lib/paymentFulfillmentLock";
-import { parseStudentPagosMeta, upsertStudentPagoInDireccion } from "@/lib/teacherRegistryService";
+import { parseStudentPagosMeta, upsertStudentPagoInDireccion, upsertStudentBonoMetaInDireccion } from "@/lib/teacherRegistryService";
 
 const FALLBACK_LEDGER_ROW_ID = "7a101100-0000-4000-a000-000000001011";
 
@@ -95,13 +95,23 @@ export async function GET(req: NextRequest) {
               let targetUUID = metadata.studentId;
 
               if (metadata.studentId && isValidUUID(metadata.studentId)) {
-                const { data } = await supabase.from("alumnos").select("*").eq("id", metadata.studentId).maybeSingle();
+                const { data } = await supabase
+                  .from("alumnos")
+                  .select("*, alumnos_clases(clase_id, asignado_en, clases_cuadrante(id, nombre_clase, profesor))")
+                  .eq("id", metadata.studentId)
+                  .maybeSingle();
                 studentToUpdate = data;
               }
               if (!studentToUpdate && (metadata.studentEmail || studentEmail)) {
                 const emailToUse = String(metadata.studentEmail || studentEmail).trim().toLowerCase();
                 if (emailToUse && emailToUse.includes("@")) {
-                  const { data } = await supabase.from("alumnos").select("*").neq("sede", "pilates").ilike("email", emailToUse).limit(1).maybeSingle();
+                  const { data } = await supabase
+                    .from("alumnos")
+                    .select("*, alumnos_clases(clase_id, asignado_en, clases_cuadrante(id, nombre_clase, profesor))")
+                    .neq("sede", "pilates")
+                    .ilike("email", emailToUse)
+                    .limit(1)
+                    .maybeSingle();
                   studentToUpdate = data;
                   if (studentToUpdate) targetUUID = studentToUpdate.id;
                 }
@@ -169,10 +179,20 @@ export async function GET(req: NextRequest) {
 
               if (studentToUpdate && targetUUID) {
                 const { updatedBalance: newBal } = computeNewBonoBalance(studentToUpdate, clasesCount);
-                const updatedDireccion = upsertStudentPagoInDireccion(studentToUpdate.direccion, newPagoObj);
+                const dirWithPago = upsertStudentPagoInDireccion(studentToUpdate.direccion, newPagoObj);
+                const updatedDireccion =
+                  upsertStudentBonoMetaInDireccion(dirWithPago, {
+                    ultimo_importe: parseFloat(amountEuros),
+                    es_cortesia: parseFloat(amountEuros) === 0,
+                    tipo_bono: bonoName,
+                    total_clases: clasesCount >= 999 ? 999 : clasesCount,
+                    fecha: purchaseNowISO,
+                  }) || dirWithPago;
+                // Preserve regular monthly plan when student has regular classes
+                const keepRegularPlan = isRegularClassStudent(studentToUpdate);
                 const updatePayload: Record<string, any> = {
                   clases_restantes: newBal,
-                  plan_activo: bonoName,
+                  ...(keepRegularPlan ? {} : { plan_activo: bonoName }),
                   creado_en: purchaseNowISO,
                   direccion: updatedDireccion,
                 };
@@ -192,7 +212,7 @@ export async function GET(req: NextRequest) {
                   console.warn("[Redsys Verify] Falling back to standard columns without matricula:", updateErr.message);
                   await supabase.from("alumnos").update({
                     clases_restantes: newBal,
-                    plan_activo: bonoName,
+                    ...(keepRegularPlan ? {} : { plan_activo: bonoName }),
                     creado_en: purchaseNowISO,
                     direccion: updatedDireccion,
                   }).eq("id", targetUUID);

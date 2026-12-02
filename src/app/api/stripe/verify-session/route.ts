@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { stripe } from "@/lib/stripe";
 import { createClient } from "@supabase/supabase-js";
-import { isPromoSeptiembreBono, getCurrentSeason, addOneCalendarMonthMadrid } from "@/lib/matriculaService";
+import { isPromoSeptiembreBono, getCurrentSeason, addOneCalendarMonthMadrid, isRegularClassStudent } from "@/lib/matriculaService";
 import { withPaymentFulfillmentLock, computeNewBonoBalance } from "@/lib/paymentFulfillmentLock";
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || "https://wjnoawmefdurqqjwqdmi.supabase.co";
@@ -92,7 +92,7 @@ export async function POST(req: NextRequest) {
         if (studentId) {
           const { data } = await supabase
             .from("alumnos")
-            .select("id, clases_restantes, plan_activo, creado_en")
+            .select("id, clases_restantes, plan_activo, creado_en, alumnos_clases(clase_id, asignado_en, clases_cuadrante(id, nombre_clase, profesor))")
             .eq("id", studentId)
             .maybeSingle();
           student = data;
@@ -102,7 +102,7 @@ export async function POST(req: NextRequest) {
         if (!student && resolvedEmail && resolvedEmail.includes("@")) {
           const { data } = await supabase
             .from("alumnos")
-            .select("id, clases_restantes, plan_activo, creado_en")
+            .select("id, clases_restantes, plan_activo, creado_en, alumnos_clases(clase_id, asignado_en, clases_cuadrante(id, nombre_clase, profesor))")
             .neq("sede", "pilates")
             .ilike("email", resolvedEmail)
             .limit(1)
@@ -116,10 +116,11 @@ export async function POST(req: NextRequest) {
         if (student && targetStudentId) {
           const { updatedBalance: computedBal } = computeNewBonoBalance(student, count);
           updatedBalance = computedBal;
+          const keepRegularPlan = isRegularClassStudent(student);
 
           const purchaseNowISO = new Date().toISOString();
           const updatePayload: Record<string, any> = {
-            plan_activo: bonoName || "Bono de Clases",
+            ...(keepRegularPlan ? {} : { plan_activo: bonoName || "Bono de Clases" }),
             clases_restantes: updatedBalance,
             creado_en: purchaseNowISO,
           };
@@ -141,7 +142,7 @@ export async function POST(req: NextRequest) {
             const fallbackRes = await supabase
               .from("alumnos")
               .update({
-                plan_activo: bonoName || "Bono de Clases",
+                ...(keepRegularPlan ? {} : { plan_activo: bonoName || "Bono de Clases" }),
                 clases_restantes: updatedBalance,
                 creado_en: purchaseNowISO,
               })

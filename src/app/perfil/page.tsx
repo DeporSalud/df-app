@@ -245,7 +245,11 @@ export default function PerfilPage() {
                   <Calendar size={14} className="text-[var(--color-primary)]" />
                   Plan Activo:
                 </span>
-                <span className="font-semibold text-[var(--color-primary-hover)]">{currentStudent?.plan_activo || "Sin Plan"}</span>
+                <span className="font-semibold text-[var(--color-primary-hover)]">
+                  {currentStudent?.es_regular && !(currentStudent?.plan_activo || "").toLowerCase().includes("regular")
+                    ? "Clases Regulares"
+                    : (currentStudent?.plan_activo || "Sin Plan")}
+                </span>
               </div>
             </div>
           </div>

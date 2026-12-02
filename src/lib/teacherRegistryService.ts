@@ -250,6 +250,19 @@ function serializeAddressSegments(
   return parts.join(" ||");
 }
 
+export function upsertStudentBonoMetaInDireccion(
+  existingRaw: string | null | undefined,
+  bonoMeta: StudentBonoMeta | null
+): string | null {
+  const clean = extractCleanAddress(existingRaw);
+  const existingMeta = parseTeacherMeta(existingRaw);
+  const existingAlt = parseLinkedAltAuth(existingRaw);
+  const prevPagos = parseStudentPagosMeta(existingRaw);
+  const existingMatricula = parseStudentMatriculaMeta(existingRaw);
+  const res = serializeAddressSegments(clean, existingMeta, existingAlt, prevPagos, existingMatricula, bonoMeta);
+  return res || null;
+}
+
 export function upsertStudentPagoInDireccion(
   existingRaw: string | null | undefined,
   pago: any

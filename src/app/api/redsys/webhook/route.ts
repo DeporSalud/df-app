@@ -7,9 +7,9 @@ import {
   normalizeBase64,
 } from "@/lib/redsys";
 import { createClient } from "@supabase/supabase-js";
-import { isPromoSeptiembreBono, getCurrentSeason, addOneCalendarMonthMadrid } from "@/lib/matriculaService";
+import { isPromoSeptiembreBono, getCurrentSeason, addOneCalendarMonthMadrid, isRegularClassStudent } from "@/lib/matriculaService";
 import { withPaymentFulfillmentLock, computeNewBonoBalance } from "@/lib/paymentFulfillmentLock";
-import { parseStudentPagosMeta, upsertStudentPagoInDireccion } from "@/lib/teacherRegistryService";
+import { parseStudentPagosMeta, upsertStudentPagoInDireccion, upsertStudentBonoMetaInDireccion } from "@/lib/teacherRegistryService";
 
 const FALLBACK_LEDGER_ROW_ID = "7a101100-0000-4000-a000-000000001011";
 
@@ -126,7 +126,7 @@ export async function POST(req: NextRequest) {
       if (studentId && isValidUUID(studentId)) {
         const { data } = await supabase
           .from("alumnos")
-          .select("*")
+          .select("*, alumnos_clases(clase_id, asignado_en, clases_cuadrante(id, nombre_clase, profesor))")
           .eq("id", studentId)
           .maybeSingle();
         student = data;
@@ -136,7 +136,7 @@ export async function POST(req: NextRequest) {
       if (!student && cleanWebhookEmail && cleanWebhookEmail.includes("@")) {
         const { data } = await supabase
           .from("alumnos")
-          .select("*")
+          .select("*, alumnos_clases(clase_id, asignado_en, clases_cuadrante(id, nombre_clase, profesor))")
           .neq("sede", "pilates")
           .ilike("email", cleanWebhookEmail)
           .limit(1)
@@ -213,10 +213,20 @@ export async function POST(req: NextRequest) {
       if (student && targetStudentId) {
         const { updatedBalance } = computeNewBonoBalance(student, count);
         const cloudPago = buildCloudPagoRecord(targetStudentId, student);
-        const updatedDireccion = upsertStudentPagoInDireccion(student.direccion, cloudPago);
+        const dirWithPago = upsertStudentPagoInDireccion(student.direccion, cloudPago);
+        const updatedDireccion =
+          upsertStudentBonoMetaInDireccion(dirWithPago, {
+            ultimo_importe: parseFloat(amountEuros),
+            es_cortesia: parseFloat(amountEuros) === 0,
+            tipo_bono: bonoLabel,
+            total_clases: isUnlimited ? 999 : count,
+            fecha: purchaseNowISO,
+          }) || dirWithPago;
 
+        // Preserve regular monthly plan so buying an Open Class/Bono NEVER overwrites regular status or SEPA billing
+        const keepRegularPlan = isRegularClassStudent(student);
         const updatePayload: Record<string, any> = {
-          plan_activo: bonoLabel,
+          ...(keepRegularPlan ? {} : { plan_activo: bonoLabel }),
           clases_restantes: updatedBalance,
           creado_en: purchaseNowISO,
           direccion: updatedDireccion,
@@ -237,7 +247,7 @@ export async function POST(req: NextRequest) {
           await supabase
             .from("alumnos")
             .update({
-              plan_activo: bonoLabel,
+              ...(keepRegularPlan ? {} : { plan_activo: bonoLabel }),
               clases_restantes: updatedBalance,
               creado_en: purchaseNowISO,
               direccion: updatedDireccion,

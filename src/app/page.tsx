@@ -81,16 +81,25 @@ export default function AppHome() {
 
   // Otherwise, render the Student Portal
   const plan = (currentStudent?.plan_activo || "").toLowerCase();
-  const isSinPlan = plan.includes("sin plan") || plan.includes("pendiente") || !currentStudent?.plan_activo;
-  const isBono = plan.includes("bono") || (typeof currentStudent?.clases_restantes === "number" && currentStudent.clases_restantes > 0);
+  const isRegularStudent =
+    Boolean(currentStudent?.es_regular) ||
+    plan.includes("regular") ||
+    plan.includes("mensual") ||
+    plan.includes("cuota");
+  const isSinPlan = !isRegularStudent && (plan.includes("sin plan") || plan.includes("pendiente") || !currentStudent?.plan_activo);
+  const hasRemainingClasses = typeof currentStudent?.clases_restantes === "number" && currentStudent.clases_restantes > 0;
+  const isBono = !isRegularStudent && (plan.includes("bono") || plan.includes("suelta") || plan.includes("promo") || hasRemainingClasses);
+  const hasHybridActiveBono = isRegularStudent && hasRemainingClasses;
+  const displayPlanTitle = isRegularStudent
+    ? (plan.includes("regular") || plan.includes("mensual") ? currentStudent.plan_activo : "Clases Regulares")
+    : (currentStudent?.plan_activo || "Sin Plan Activo");
 
   // Cálculo oficial de caducidad del bono unificado con Mis Clases y Recepción (+1 mes exacto desde fecha de compra / creado_en)
   const classesCount = currentStudent?.clases_restantes ?? 0;
-  const hasRemainingClasses = typeof currentStudent?.clases_restantes === "number" && currentStudent.clases_restantes > 0;
 
   // Cálculo canónico a partir del perfil real del alumno (sin depender de valores de localStorage ni fallbacks de 30d)
   let expirationDate: Date | null = null;
-  if (isBono && hasRemainingClasses) {
+  if ((isBono || hasHybridActiveBono) && hasRemainingClasses) {
     const rawExp = calculateBonoExpirationDate(currentStudent);
     if (rawExp) {
       expirationDate = getEndOfDayMadrid(rawExp);
@@ -209,7 +218,7 @@ export default function AppHome() {
                   ESTADO DE MATRÍCULA
                 </span>
                 <h2 className="text-xl font-bold font-[family-name:var(--font-heading)] text-white mt-1">
-                  {currentStudent?.plan_activo || "Sin Plan Activo"}
+                  {displayPlanTitle}
                 </h2>
               </div>
               <span className={"text-xs font-semibold px-2.5 py-1 rounded-full border " + (
@@ -225,23 +234,30 @@ export default function AppHome() {
             <div className="flex items-center justify-between mt-4 pt-3 border-t border-[var(--color-border)]">
               <div>
                 <p className="text-xs text-[var(--color-text-secondary)]">Disponibilidad Actual</p>
-                <div className="flex items-baseline gap-1 mt-0.5">
+                <div className="flex flex-col gap-1 mt-0.5">
                   {isBono ? (
-                    <>
+                    <div className="flex items-baseline gap-1">
                       <span className="text-3xl font-extrabold font-mono text-[var(--color-primary-hover)]">
                         {currentStudent?.clases_restantes ?? 0}
                       </span>
                       <span className="text-sm text-slate-300 font-medium">clases restantes</span>
-                    </>
+                    </div>
                   ) : (
-                    <span className="text-base font-bold text-white">
-                      Cuota Mensual Regular
-                    </span>
+                    <>
+                      <span className="text-base font-bold text-white">
+                        Cuota Mensual Regular
+                      </span>
+                      {hasHybridActiveBono && (
+                        <span className="text-xs font-semibold text-emerald-300">
+                          + {currentStudent?.clases_restantes} {currentStudent?.clases_restantes === 1 ? "clase" : "clases"} disponibles en Bono Open Class
+                        </span>
+                      )}
+                    </>
                   )}
                 </div>
               </div>
 
-              {isBono && (
+              {(isBono || hasHybridActiveBono) && (
                 <Link
                   href="/clases?tab=bonos"
                   className="px-3.5 py-2 rounded-xl bg-[var(--color-primary)] hover:bg-[var(--color-primary-hover)] text-white text-xs font-bold transition-all shadow-md shadow-[var(--color-primary)]/20 active:scale-95 cursor-pointer"
@@ -252,7 +268,7 @@ export default function AppHome() {
             </div>
 
             {/* Validez y Caducidad del Bono */}
-            {isBono && formattedExpiration && (
+            {(isBono || hasHybridActiveBono) && formattedExpiration && (
               <div className="flex items-center justify-between text-xs pt-3 mt-3 border-t border-white/10">
                 <span className="text-[var(--color-text-secondary)] flex items-center gap-1.5">
                   <Clock size={13} className={isExpiringSoon ? "text-amber-400" : isExpired ? "text-red-400" : "text-slate-400"} />
