@@ -2,7 +2,14 @@ import { supabase } from "@/lib/supabase/client";
 import { getMadridHoursRemaining, getMadridDayRangeUTC, toMadridDate } from "@/lib/timezones";
 import { publishSyncEvent } from "./syncEventBus";
 import { logActivity } from "@/lib/activityLogger";
-import { getTeacherForClassDate, isOpenClassCuadrante } from "@/lib/classScheduleUtils";
+import {
+  getTeacherForClassDate,
+  isOpenClassCuadrante,
+  getSuspendedDatesMap,
+  isClassSuspendedOnDate,
+  getClassSuspensionReason,
+  withClassDateSuspension,
+} from "@/lib/classScheduleUtils";
 export function isTeacherProfile(student?: any, emailOrId?: string, userRole?: string): boolean {
   if (!student && !emailOrId && !userRole) return false;
   const plan = (student?.plan_activo || "").toLowerCase();
@@ -529,12 +536,13 @@ export function crearReservaOpenClass(data: {
 
   const maxCapacity = data.clase.aforo_maximo || 20;
 
-  // Validación de aforo mínimo (4 personas) y corte de 5 horas previas
+  // Validación de suspensión por Administración y aforo
   const sessionStatus = getOpenClassSessionStatus(
     classUUID,
     cleanISO,
     data.clase.hora_inicio,
-    maxCapacity
+    maxCapacity,
+    data.clase
   );
 
   if (!sessionStatus.puedeReservar) {
@@ -611,27 +619,211 @@ export interface OpenClassSessionStatus {
   badgeColor: string;
 }
 
+const SUSPENDED_STORAGE_KEY = "df_suspended_sessions_v1";
+const SUSPENDED_MAP_STORAGE_KEY = "df_suspended_sessions_map_v1";
+
+// Caché en memoria sincronizada con Supabase (clases_cuadrante.profesor ||DF_FECHAS:{s:{...}})
+let suspendedSessionsCache: Record<string, string> | null = null;
+
+function readSuspendedSessionsFromStorage(): Record<string, string> {
+  if (typeof window === "undefined") return {};
+  const map: Record<string, string> = {};
+  try {
+    const rawMap = localStorage.getItem(SUSPENDED_MAP_STORAGE_KEY);
+    if (rawMap) {
+      const parsedMap = JSON.parse(rawMap);
+      if (parsedMap && typeof parsedMap === "object" && !Array.isArray(parsedMap)) {
+        for (const [k, v] of Object.entries(parsedMap)) {
+          if (k) map[k] = String(v || "Suspendida por Administración");
+        }
+      }
+    }
+    const rawList = localStorage.getItem(SUSPENDED_STORAGE_KEY);
+    if (rawList) {
+      const parsedList = JSON.parse(rawList);
+      if (Array.isArray(parsedList)) {
+        for (const key of parsedList) {
+          if (typeof key === "string" && key && !map[key]) {
+            map[key] = "Suspendida por Administración";
+          }
+        }
+      }
+    }
+  } catch {}
+  return map;
+}
+
+function writeSuspendedSessionsToStorage(map: Record<string, string>): void {
+  suspendedSessionsCache = { ...map };
+  if (typeof window === "undefined") return;
+  try {
+    const keys = Object.keys(map).sort();
+    localStorage.setItem(SUSPENDED_STORAGE_KEY, JSON.stringify(keys));
+    localStorage.setItem(SUSPENDED_MAP_STORAGE_KEY, JSON.stringify(map));
+  } catch {}
+}
+
 /**
- * Conjunto de sesiones suspendidas persistidas en localStorage.
+ * Devuelve el mapa completo { "<claseId>_<YYYY-MM-DD>": "Motivo" } sincronizado desde Supabase.
+ */
+export function getSuspendedSessionsMap(): Record<string, string> {
+  if (suspendedSessionsCache !== null) {
+    return suspendedSessionsCache;
+  }
+  const map = readSuspendedSessionsFromStorage();
+  suspendedSessionsCache = map;
+  return map;
+}
+
+/**
+ * Conjunto de sesiones suspendidas sincronizadas desde Supabase (espejo en caché local).
  */
 export function getSuspendedSessions(): string[] {
-  if (typeof window === "undefined") return [];
+  return Object.keys(getSuspendedSessionsMap());
+}
+
+/**
+ * Hidrata la caché local y en memoria de sesiones suspendidas a partir de filas reales de `clases_cuadrante`.
+ * - Con `replaceAll: true`, la nube (Supabase) es la única fuente de verdad (elimina cualquier residuo local antiguo).
+ * - Sin `replaceAll`, reemplaza de forma autoritativa únicamente las claves pertenecientes a las clases recibidas.
+ */
+export function hydrateSuspendedSessionsFromClasses(
+  clases: Array<{ id?: string; profesor?: string | null; raw_profesor?: string | null }>,
+  options?: { replaceAll?: boolean }
+): Record<string, string> {
+  const nextMap: Record<string, string> = options?.replaceAll ? {} : { ...getSuspendedSessionsMap() };
+  const touchedClassIds = new Set<string>();
+
+  for (const c of clases || []) {
+    if (!c?.id) continue;
+    const normId = normalizeClaseId(c.id);
+    if (!normId) continue;
+    touchedClassIds.add(normId);
+  }
+
+  if (!options?.replaceAll && touchedClassIds.size > 0) {
+    for (const existingKey of Object.keys(nextMap)) {
+      const sepIdx = existingKey.lastIndexOf("_");
+      if (sepIdx > 0) {
+        const keyClassId = existingKey.slice(0, sepIdx);
+        if (touchedClassIds.has(keyClassId)) {
+          delete nextMap[existingKey];
+        }
+      }
+    }
+  }
+
+  for (const c of clases || []) {
+    if (!c?.id) continue;
+    const normId = normalizeClaseId(c.id);
+    if (!normId) continue;
+    const suspDates = getSuspendedDatesMap(c);
+    for (const [dateISO, reason] of Object.entries(suspDates)) {
+      const cleanISO = cleanDateISO(dateISO);
+      if (cleanISO) {
+        nextMap[`${normId}_${cleanISO}`] = reason || "Suspendida por Administración";
+      }
+    }
+  }
+
+  writeSuspendedSessionsToStorage(nextMap);
+  return nextMap;
+}
+
+/**
+ * Sincroniza todas las sesiones suspendidas directamente desde Supabase (`clases_cuadrante`).
+ * Garantiza persistencia 100 % cross-device, cross-origin (Admin <-> App Alumnos/Docentes) y post-recarga/re-login.
+ */
+export async function syncSuspendedSessionsFromSupabase(): Promise<Record<string, string>> {
   try {
-    const raw = localStorage.getItem("df_suspended_sessions_v1");
-    return raw ? JSON.parse(raw) : [];
-  } catch {
-    return [];
+    const { data, error } = await supabase
+      .from("clases_cuadrante")
+      .select("id, profesor");
+
+    if (error || !Array.isArray(data)) {
+      console.warn("[syncSuspendedSessionsFromSupabase] Error leyendo clases_cuadrante:", error);
+      return getSuspendedSessionsMap();
+    }
+
+    return hydrateSuspendedSessionsFromClasses(data, { replaceAll: true });
+  } catch (err) {
+    console.warn("[syncSuspendedSessionsFromSupabase] Excepción:", err);
+    return getSuspendedSessionsMap();
   }
 }
 
 /**
- * Comprueba si una sesión específica está suspendida manualmente por Administración.
+ * Consulta en vivo a Supabase si una sesión concreta está suspendida (defensa en tiempo real antes de confirmar reserva).
  */
-export function isSesionSuspendida(claseId: string, fechaISO: string): boolean {
-  if (typeof window === "undefined") return false;
-  const sessionKey = `${normalizeClaseId(claseId)}_${cleanDateISO(fechaISO)}`;
-  const list = getSuspendedSessions();
-  return list.includes(sessionKey);
+export async function checkClassSessionSuspendedLive(
+  claseId: string,
+  fechaISO: string
+): Promise<{ suspended: boolean; reason?: string; rawProfesor?: string }> {
+  const normClassId = normalizeClaseId(claseId);
+  const cleanISO = cleanDateISO(fechaISO);
+  if (!normClassId || !cleanISO) {
+    return { suspended: false };
+  }
+
+  try {
+    const { data, error } = await supabase
+      .from("clases_cuadrante")
+      .select("id, profesor")
+      .eq("id", normClassId)
+      .maybeSingle();
+
+    if (!error && data) {
+      hydrateSuspendedSessionsFromClasses([data]);
+      const suspended = isClassSuspendedOnDate(data.profesor, cleanISO);
+      const reason = getClassSuspensionReason(data.profesor, cleanISO);
+      return { suspended, reason, rawProfesor: data.profesor };
+    }
+  } catch (err) {
+    console.warn("[checkClassSessionSuspendedLive] Error verificando en Supabase:", err);
+  }
+
+  const fallbackSuspended = isSesionSuspendida(normClassId, cleanISO);
+  return {
+    suspended: fallbackSuspended,
+    reason: fallbackSuspended ? getSesionSuspensionReason(normClassId, cleanISO) : undefined,
+  };
+}
+
+/**
+ * Obtiene el motivo de suspensión de una sesión si está suspendida.
+ */
+export function getSesionSuspensionReason(
+  claseId: string,
+  fechaISO: string,
+  claseOrRawProf?: any
+): string | undefined {
+  const cleanISO = cleanDateISO(fechaISO);
+  if (!cleanISO) return undefined;
+  if (claseOrRawProf) {
+    const directReason = getClassSuspensionReason(claseOrRawProf, cleanISO);
+    if (directReason) return directReason;
+  }
+  const sessionKey = `${normalizeClaseId(claseId)}_${cleanISO}`;
+  return getSuspendedSessionsMap()[sessionKey];
+}
+
+/**
+ * Comprueba si una sesión específica está suspendida manualmente por Administración
+ * (priorizando los metadatos reales de `clases_cuadrante` y la caché sincronizada desde Supabase).
+ */
+export function isSesionSuspendida(
+  claseId: string,
+  fechaISO: string,
+  claseOrRawProf?: any
+): boolean {
+  const cleanISO = cleanDateISO(fechaISO);
+  if (!cleanISO) return false;
+  if (claseOrRawProf && isClassSuspendedOnDate(claseOrRawProf, cleanISO)) {
+    return true;
+  }
+  const sessionKey = `${normalizeClaseId(claseId)}_${cleanISO}`;
+  const map = getSuspendedSessionsMap();
+  return Boolean(map[sessionKey]);
 }
 
 /**
@@ -700,11 +892,30 @@ export function getOpenClassSessionStatus(
   claseId: string,
   fechaISO: string,
   horaInicio: string,
-  aforoMaximo: number = 20
+  aforoMaximo: number = 20,
+  claseOrRawProf?: any
 ): OpenClassSessionStatus {
   const horasRestantes = getHorasRestantesParaSesion(fechaISO, horaInicio);
   const reservasCount = getSesionReservasCount(claseId, fechaISO);
   const isFull = reservasCount >= aforoMaximo;
+
+  // SUSPENSIÓN MANUAL POR ADMINISTRACIÓN (prioridad máxima sobre estado abierto/finalizado futuro)
+  if (isSesionSuspendida(claseId, fechaISO, claseOrRawProf)) {
+    const reason = getSesionSuspensionReason(claseId, fechaISO, claseOrRawProf);
+    return {
+      status: "suspendida_aforo_minimo",
+      horasRestantes,
+      reservasCount,
+      minimoRequerido: OPEN_CLASS_MIN_STUDENTS,
+      puedeReservar: false,
+      refundRequired: false,
+      motivoBloqueo: reason
+        ? `Clase cancelada por Administración (${reason}). No admite reservas.`
+        : "Clase cancelada por Administración. No admite reservas.",
+      badgeText: "⚠️ Suspendida por Administración",
+      badgeColor: "bg-red-500/20 text-red-300 border border-red-500/40"
+    };
+  }
 
   if (horasRestantes <= 0) {
     return {
@@ -717,21 +928,6 @@ export function getOpenClassSessionStatus(
       motivoBloqueo: "La sesión ya ha comenzado o finalizado.",
       badgeText: "Finalizada",
       badgeColor: "bg-slate-800 text-slate-400 border border-slate-700"
-    };
-  }
-
-  // SUSPENSIÓN MANUAL POR ADMINISTRACIÓN
-  if (isSesionSuspendida(claseId, fechaISO)) {
-    return {
-      status: "suspendida_aforo_minimo",
-      horasRestantes,
-      reservasCount,
-      minimoRequerido: OPEN_CLASS_MIN_STUDENTS,
-      puedeReservar: false,
-      refundRequired: false,
-      motivoBloqueo: "Clase suspendida por Administración.",
-      badgeText: "⚠️ Suspendida por Administración",
-      badgeColor: "bg-red-500/20 text-red-300 border border-red-500/40"
     };
   }
 
@@ -831,72 +1027,118 @@ export async function deleteAlumnosClasesBySessionDate(
 }
 
 /**
- * Suspende manualmente una sesión por decisión de Administración:
- * 1. Marca la sesión en df_suspended_sessions_v1.
- * 2. Cancela las reservas existentes y reembolsa atómicamente 1 clase en Supabase (deleteAlumnosClasesBySessionDate).
- * 3. Registra auditoría con logActivity.
- * 4. Emite eventos locales y cross-device (df_reservas_updated) vía syncEventBus.
+ * Suspende manualmente una sesión por decisión de Administración (100 % persistente en Supabase):
+ * 1. Persiste la fecha suspendida y su motivo en `clases_cuadrante.profesor` (`||DF_FECHAS:{"s":{...}}`) y verifica la escritura.
+ * 2. Consulta directamente en Supabase `alumnos_clases` todas las reservas de esa fecha, las cancela y reembolsa atómicamente +1 clase (salvo ilimitados o cortesía 0 €).
+ * 3. Sincroniza caché local y reservas desde Supabase.
+ * 4. Difunde evento de sincronización multi-dispositivo (`df_reservas_updated`) vía `syncEventBus`.
  */
 export async function suspenderSesionManualmente(
   claseId: string,
   fechaISO: string,
   motivo: string = "Suspendida por Administración",
   claseNombre?: string
-): Promise<{ success: boolean; count: number; alumnosReembolsados: string[]; message: string }> {
-  if (typeof window === "undefined") {
-    return { success: false, count: 0, alumnosReembolsados: [], message: "Entorno no compatible." };
-  }
-
+): Promise<{
+  success: boolean;
+  count: number;
+  alumnosReembolsados: string[];
+  updatedProfesor?: string;
+  message: string;
+}> {
   const cleanISO = cleanDateISO(fechaISO);
   const normClassId = normalizeClaseId(claseId);
-  const sessionKey = `${normClassId}_${cleanISO}`;
-
-  // 1. Sincronizar SIEMPRE desde Supabase antes de proceder
-  try {
-    await syncReservasFromSupabase();
-  } catch (syncErr) {
-    console.warn("[suspenderSesionManualmente] Error sincronizando con Supabase:", syncErr);
+  if (!cleanISO || !normClassId) {
+    return {
+      success: false,
+      count: 0,
+      alumnosReembolsados: [],
+      message: "Parámetros de clase o fecha inválidos.",
+    };
   }
 
-  // 2. Registrar en conjunto de suspendidas
-  const suspendedSessions = getSuspendedSessions();
-  const suspendedSet = new Set(suspendedSessions);
-  suspendedSet.add(sessionKey);
-  try {
-    localStorage.setItem("df_suspended_sessions_v1", JSON.stringify(Array.from(suspendedSet)));
-  } catch {}
+  const sessionKey = `${normClassId}_${cleanISO}`;
+  const cleanMotivo = String(motivo || "Suspendida por Administración").trim() || "Suspendida por Administración";
 
-  // 3. Procesar reservas existentes de la sesión
-  const current = getOpenClassReservas();
-  let updated = false;
+  const { data: claseRow, error: fetchClaseErr } = await supabase
+    .from("clases_cuadrante")
+    .select("id, profesor, nombre_clase")
+    .eq("id", normClassId)
+    .maybeSingle();
+
+  if (fetchClaseErr || !claseRow) {
+    console.error("[suspenderSesionManualmente] Error cargando clase en Supabase:", fetchClaseErr);
+    return {
+      success: false,
+      count: 0,
+      alumnosReembolsados: [],
+      message: "No se pudo localizar la clase en la base de datos de Supabase.",
+    };
+  }
+
+  const nextProfesor = withClassDateSuspension(claseRow.profesor, cleanISO, true, cleanMotivo);
+  const { data: updatedClase, error: updateClaseErr } = await supabase
+    .from("clases_cuadrante")
+    .update({ profesor: nextProfesor })
+    .eq("id", normClassId)
+    .select("id, profesor")
+    .single();
+
+  if (updateClaseErr || !updatedClase || !isClassSuspendedOnDate(updatedClase.profesor, cleanISO)) {
+    console.error("[suspenderSesionManualmente] Error guardando suspensión en Supabase:", updateClaseErr);
+    return {
+      success: false,
+      count: 0,
+      alumnosReembolsados: [],
+      message: `No se pudo guardar la suspensión en base de datos: ${updateClaseErr?.message || "verificación fallida"}.`,
+    };
+  }
+
+  hydrateSuspendedSessionsFromClasses([updatedClase]);
+
+  const { startISO, endISO } = getMadridDayRangeUTC(cleanISO);
+  const literalStart = `${cleanISO}T00:00:00.000Z`;
+  const literalEnd = `${cleanISO}T23:59:59.999Z`;
+  const minBound = startISO < literalStart ? startISO : literalStart;
+  const maxBound = endISO > literalEnd ? endISO : literalEnd;
+
   const reembolsados: string[] = [];
+  const processedStudentIds = new Set<string>();
 
-  for (const r of current) {
-    if (normalizeClaseId(r.clase_id) === normClassId && cleanDateISO(r.fecha_iso) === cleanISO) {
-      if (r.estado === "Confirmada") {
-        r.estado = "Cancelada";
-        r.asistido = false;
-        updated = true;
+  try {
+    const { data: dbBookings, error: dbBookingsErr } = await supabase
+      .from("alumnos_clases")
+      .select("id, alumno_id, asignado_en, alumnos(id, nombre_completo, clases_restantes, plan_activo)")
+      .eq("clase_id", normClassId)
+      .gte("asignado_en", minBound)
+      .lte("asignado_en", maxBound);
+
+    if (!dbBookingsErr && Array.isArray(dbBookings) && dbBookings.length > 0) {
+      for (const row of dbBookings as any[]) {
+        if (!row?.alumno_id || processedStudentIds.has(row.alumno_id)) continue;
+        processedStudentIds.add(row.alumno_id);
+        const st = Array.isArray(row.alumnos) ? row.alumnos[0] : row.alumnos;
 
         try {
-          const delResult = await deleteAlumnosClasesBySessionDate(r.alumno_id, normClassId, cleanISO);
+          const delResult = await deleteAlumnosClasesBySessionDate(row.alumno_id, normClassId, cleanISO);
           if (delResult.success && delResult.count > 0) {
-            reembolsados.push(r.alumno_nombre || r.alumno_id);
+            reembolsados.push(st?.nombre_completo || row.alumno_id);
 
-            if (!delResult.wasCortesia && !r.es_cortesia) {
-              const { data: st } = await supabase
+            const isRowCortesia = delResult.wasCortesia || isCortesiaOpenClassTimestamp(row.asignado_en);
+            if (!isRowCortesia) {
+              const { data: freshSt } = await supabase
                 .from("alumnos")
                 .select("id, clases_restantes, plan_activo")
-                .eq("id", r.alumno_id)
+                .eq("id", row.alumno_id)
                 .maybeSingle();
 
-              if (st && typeof st.clases_restantes === "number") {
-                const planLower = (st.plan_activo || "").toLowerCase();
+              if (freshSt && typeof freshSt.clases_restantes === "number") {
+                const planLower = (freshSt.plan_activo || "").toLowerCase();
                 const isUnlimited = planLower.includes("ilimitad");
                 if (!isUnlimited) {
-                  await supabase.from("alumnos").update({
-                    clases_restantes: st.clases_restantes + 1
-                  }).eq("id", st.id);
+                  await supabase
+                    .from("alumnos")
+                    .update({ clases_restantes: freshSt.clases_restantes + 1 })
+                    .eq("id", freshSt.id);
                 }
               }
             }
@@ -906,18 +1148,34 @@ export async function suspenderSesionManualmente(
         }
       }
     }
+  } catch (bookingsErr) {
+    console.error("[suspenderSesionManualmente] Error consultando reservas en Supabase:", bookingsErr);
   }
 
-  if (updated) {
-    saveOpenClassReservas(current);
+  if (typeof window !== "undefined") {
+    const current = getOpenClassReservas();
+    let updatedLocal = false;
+    for (const r of current) {
+      if (normalizeClaseId(r.clase_id) === normClassId && cleanDateISO(r.fecha_iso) === cleanISO && r.estado === "Confirmada") {
+        r.estado = "Cancelada";
+        r.asistido = false;
+        updatedLocal = true;
+      }
+    }
+    if (updatedLocal) {
+      saveOpenClassReservas(current);
+    }
   }
 
-  // 4. Registrar en log de auditoría
+  try {
+    await syncReservasFromSupabase();
+  } catch {}
+
   try {
     await logActivity({
       origen: "recepcion",
       tipo_evento: "clase_suspendida",
-      descripcion: `Clase suspendida manualmente por Administración: ${claseNombre || normClassId} para el ${cleanISO}. ${reembolsados.length} alumnos reembolsados. Motivo: ${motivo}`,
+      descripcion: `Clase suspendida manualmente por Administración: ${claseNombre || claseRow.nombre_clase || normClassId} para el ${cleanISO}. ${reembolsados.length} alumnos reembolsados. Motivo: ${cleanMotivo}`,
       usuario_afectado: "Administración Dance Factory",
       sede: "Dance Factory"
     });
@@ -925,70 +1183,105 @@ export async function suspenderSesionManualmente(
     console.warn("[suspenderSesionManualmente] Error registrando auditoría:", logErr);
   }
 
-  // 5. Difundir evento de sincronización multi-dispositivo y multi-pestaña
-  try {
-    window.dispatchEvent(new Event("df_reservas_updated"));
-    publishSyncEvent("df_reservas_updated", {
-      sessionKey,
-      claseId: normClassId,
-      fechaISO: cleanISO,
-      action: "suspended"
-    });
-  } catch {}
+  if (typeof window !== "undefined") {
+    try {
+      window.dispatchEvent(new Event("df_reservas_updated"));
+      publishSyncEvent("df_reservas_updated", {
+        sessionKey,
+        claseId: normClassId,
+        fechaISO: cleanISO,
+        action: "suspended",
+        motivo: cleanMotivo
+      });
+    } catch {}
+  }
 
   return {
     success: true,
     count: reembolsados.length,
     alumnosReembolsados: reembolsados,
-    message: `Sesión suspendida con éxito. Se ha reembolsado la clase a ${reembolsados.length} alumno(s).`
+    updatedProfesor: updatedClase.profesor,
+    message:
+      reembolsados.length > 0
+        ? `Sesión suspendida y guardada en la nube. Se cancelaron ${reembolsados.length} reserva(s) y se reembolsaron sus bonos.`
+        : `Sesión del ${cleanISO} suspendida y guardada en la nube. Ya está bloqueada para reservas en la app.`
   };
 }
 
 /**
- * Reactiva (reanuda) una sesión previamente suspendida por Administración.
+ * Reactiva (reanuda) una sesión previamente suspendida por Administración (100 % persistente en Supabase).
  */
 export async function reactivarSesionSuspendida(
   claseId: string,
   fechaISO: string,
   claseNombre?: string
-): Promise<{ success: boolean; message: string }> {
-  if (typeof window === "undefined") {
-    return { success: false, message: "Entorno no compatible." };
-  }
-
+): Promise<{ success: boolean; updatedProfesor?: string; message: string }> {
   const cleanISO = cleanDateISO(fechaISO);
   const normClassId = normalizeClaseId(claseId);
+  if (!cleanISO || !normClassId) {
+    return { success: false, message: "Parámetros de clase o fecha inválidos." };
+  }
+
   const sessionKey = `${normClassId}_${cleanISO}`;
 
-  const suspendedSessions = getSuspendedSessions();
-  const filtered = suspendedSessions.filter(k => k !== sessionKey);
-  try {
-    localStorage.setItem("df_suspended_sessions_v1", JSON.stringify(filtered));
-  } catch {}
+  const { data: claseRow, error: fetchClaseErr } = await supabase
+    .from("clases_cuadrante")
+    .select("id, profesor, nombre_clase")
+    .eq("id", normClassId)
+    .maybeSingle();
+
+  if (fetchClaseErr || !claseRow) {
+    console.error("[reactivarSesionSuspendida] Error cargando clase en Supabase:", fetchClaseErr);
+    return {
+      success: false,
+      message: "No se pudo localizar la clase en la base de datos de Supabase.",
+    };
+  }
+
+  const nextProfesor = withClassDateSuspension(claseRow.profesor, cleanISO, false);
+  const { data: updatedClase, error: updateClaseErr } = await supabase
+    .from("clases_cuadrante")
+    .update({ profesor: nextProfesor })
+    .eq("id", normClassId)
+    .select("id, profesor")
+    .single();
+
+  if (updateClaseErr || !updatedClase || isClassSuspendedOnDate(updatedClase.profesor, cleanISO)) {
+    console.error("[reactivarSesionSuspendida] Error guardando reactivación en Supabase:", updateClaseErr);
+    return {
+      success: false,
+      message: `No se pudo reactivar la sesión en base de datos: ${updateClaseErr?.message || "verificación fallida"}.`,
+    };
+  }
+
+  hydrateSuspendedSessionsFromClasses([updatedClase]);
 
   try {
     await logActivity({
       origen: "recepcion",
       tipo_evento: "clase_reactivada",
-      descripcion: `Sesión reactivada manualmente por Administración: ${claseNombre || normClassId} para el ${cleanISO}.`,
+      descripcion: `Sesión reactivada manualmente por Administración: ${claseNombre || claseRow.nombre_clase || normClassId} para el ${cleanISO}.`,
       usuario_afectado: "Administración Dance Factory",
       sede: "Dance Factory"
     });
   } catch {}
 
-  try {
-    window.dispatchEvent(new Event("df_reservas_updated"));
-    publishSyncEvent("df_reservas_updated", {
-      sessionKey,
-      claseId: normClassId,
-      fechaISO: cleanISO,
-      action: "reactivated"
-    });
-  } catch {}
+  if (typeof window !== "undefined") {
+    try {
+      window.dispatchEvent(new Event("df_reservas_updated"));
+      publishSyncEvent("df_reservas_updated", {
+        sessionKey,
+        claseId: normClassId,
+        fechaISO: cleanISO,
+        action: "reactivated"
+      });
+    } catch {}
+  }
 
   return {
     success: true,
-    message: "Sesión reanudada con éxito. Ya está abierta de nuevo para reservas."
+    updatedProfesor: updatedClase.profesor,
+    message: "Sesión reanudada con éxito en la nube. Ya está abierta de nuevo para reservas."
   };
 }
 
@@ -1118,9 +1411,11 @@ export function marcarAsistenciaPorAlumnoEnFecha(alumnoId: string, fechaISO: str
 export async function syncReservasFromSupabase(): Promise<OpenClassReserva[]> {
   if (typeof window === "undefined") return [];
   try {
-    const { data: acData, error: acError } = await supabase
-      .from("alumnos_clases")
-      .select(`
+    // Sincronizar en paralelo las sesiones suspendidas persistidas en clases_cuadrante
+    const [acResp] = await Promise.all([
+      supabase
+        .from("alumnos_clases")
+        .select(`
         alumno_id,
         clase_id,
         asignado_en,
@@ -1142,7 +1437,10 @@ export async function syncReservasFromSupabase(): Promise<OpenClassReserva[]> {
           sede,
           aforo_maximo
         )
-      `);
+      `),
+      syncSuspendedSessionsFromSupabase(),
+    ]);
+    const { data: acData, error: acError } = acResp;
 
     if (acError || !acData) {
       console.warn("Could not fetch alumnos_clases for open classes sync:", acError);

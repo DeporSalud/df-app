@@ -41,9 +41,12 @@ import {
   OpenClassReserva,
   getNextUpcomingSessionDate,
   getTodayISO,
-  deleteAlumnosClasesBySessionDate
+  deleteAlumnosClasesBySessionDate,
+  getOpenClassSessionStatus,
+  hydrateSuspendedSessionsFromClasses,
+  checkClassSessionSuspendedLive
 } from "@/lib/openClassService";
-import { publishSyncEvent } from "@/lib/syncEventBus";
+import { publishSyncEvent, subscribeSyncEvent } from "@/lib/syncEventBus";
 import {
   getMadridDateISO,
   getMadridDateString,
@@ -315,6 +318,7 @@ export default function TeacherPortalView({ initialTab = "mis_clases" }: { initi
       // Fetch cuadrante classes
       const { data: allClases } = await supabase.from("clases_cuadrante").select("*");
       if (allClases && allClases.length > 0) {
+        hydrateSuspendedSessionsFromClasses(allClases, { replaceAll: true });
         // Teacher's assigned classes
         const myClases = allClases
           .filter(c => {
@@ -354,6 +358,12 @@ export default function TeacherPortalView({ initialTab = "mis_clases" }: { initi
 
   useEffect(() => {
     fetchData();
+  }, [teacherName]);
+
+  useEffect(() => {
+    return subscribeSyncEvent("df_reservas_updated", () => {
+      fetchData().then(() => setOpenClassReservasVersion(v => v + 1));
+    });
   }, [teacherName]);
 
   useEffect(() => {
@@ -919,6 +929,24 @@ export default function TeacherPortalView({ initialTab = "mis_clases" }: { initi
       return;
     }
 
+    const preStatus = getOpenClassSessionStatus(
+      clase.id,
+      selectedCalendarDay.dateISO,
+      clase.hora_inicio,
+      clase.aforo_maximo || 20,
+      clase
+    );
+    if (!preStatus.puedeReservar) {
+      setModal({
+        isOpen: true,
+        title: preStatus.status === "suspendida_aforo_minimo" ? "⚠️ Clase Suspendida" : "Sesión No Disponible",
+        message: preStatus.motivoBloqueo || "Esta sesión no admite reservas.",
+        type: "warning",
+        confirmText: "Entendido"
+      });
+      return;
+    }
+
     if (isSesionCompleta(clase, selectedCalendarDay.dateISO)) {
       setModal({
         isOpen: true,
@@ -931,6 +959,22 @@ export default function TeacherPortalView({ initialTab = "mis_clases" }: { initi
 
     setSavingId(clase.id);
     try {
+      // Verificación en vivo en Supabase por si Administración acaba de suspender la sesión
+      const liveSusp = await checkClassSessionSuspendedLive(clase.id, selectedCalendarDay.dateISO);
+      if (liveSusp.suspended) {
+        fetchData();
+        setOpenClassReservasVersion(v => v + 1);
+        setModal({
+          isOpen: true,
+          title: "⚠️ Clase Suspendida",
+          message: liveSusp.reason
+            ? `Esta sesión ha sido suspendida por Administración (${liveSusp.reason}) y no admite reservas.`
+            : "Esta sesión ha sido suspendida por Administración y no admite reservas.",
+          type: "warning",
+          confirmText: "Entendido"
+        });
+        return;
+      }
       const hasUnlimited = (teacherStudent.plan_activo || "").toLowerCase().includes("ilimitad");
       let currentBalance = typeof teacherStudent.clases_restantes === "number" ? teacherStudent.clases_restantes : 0;
 
@@ -2046,28 +2090,45 @@ export default function TeacherPortalView({ initialTab = "mis_clases" }: { initi
                         const isFull = isSesionCompleta(clase, selectedCalendarDay.dateISO);
                         const bookedCount = getSesionReservasCount(clase.id, selectedCalendarDay.dateISO);
                         const maxCap = clase.aforo_maximo || 20;
+                        const sessionStatus = getOpenClassSessionStatus(
+                          clase.id,
+                          selectedCalendarDay.dateISO,
+                          clase.hora_inicio,
+                          maxCap,
+                          clase
+                        );
+                        const isSuspended = sessionStatus.status === "suspendida_aforo_minimo";
+                        const isFinished = sessionStatus.status === "finalizada";
 
                         return (
                           <div
                             key={clase.id}
                             className={"p-4 rounded-2xl border transition-all flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 shadow-md " + (
-                              isBooked
+                              isSuspended
+                                ? "bg-gradient-to-r from-rose-950/30 via-[var(--color-bg-card)] to-[var(--color-bg-card)] border-rose-500/40 opacity-90"
+                                : isBooked
                                 ? "bg-gradient-to-r from-emerald-500/15 via-[var(--color-bg-card)] to-[var(--color-bg-card)] border-emerald-500/40"
                                 : "bg-[var(--color-bg-card)] border-[var(--color-border)] hover:border-slate-600"
                             )}
                           >
                             <div className="space-y-1">
-                              <div className="flex items-center gap-2">
+                              <div className="flex items-center gap-2 flex-wrap">
                                 <span className="text-[10px] font-bold text-amber-300 bg-amber-500/10 px-2 py-0.5 rounded border border-amber-500/20 uppercase">
                                   {clase.dia_semana} • {clase.hora_inicio} - {clase.hora_fin}
                                 </span>
-                                <span className={"text-[10px] font-mono font-bold px-2 py-0.5 rounded-full border " + (
-                                  isFull 
-                                    ? "bg-rose-500/15 text-rose-300 border-rose-500/30"
-                                    : "bg-white/5 text-slate-300 border-white/10"
-                                )}>
-                                  {bookedCount} / {maxCap} plazas
-                                </span>
+                                {isSuspended ? (
+                                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-full border bg-rose-500/20 text-rose-300 border-rose-500/40">
+                                    ⚠️ Suspendida por Administración
+                                  </span>
+                                ) : (
+                                  <span className={"text-[10px] font-mono font-bold px-2 py-0.5 rounded-full border " + (
+                                    isFull 
+                                      ? "bg-rose-500/15 text-rose-300 border-rose-500/30"
+                                      : "bg-white/5 text-slate-300 border-white/10"
+                                  )}>
+                                    {bookedCount} / {maxCap} plazas
+                                  </span>
+                                )}
                               </div>
 
                               <h3 className="text-sm font-bold font-[family-name:var(--font-heading)] text-white">
@@ -2080,6 +2141,17 @@ export default function TeacherPortalView({ initialTab = "mis_clases" }: { initi
 
                             <div className="flex items-center gap-2 self-end sm:self-auto shrink-0">
                               {(() => {
+                                if (isSuspended) {
+                                  return (
+                                    <span
+                                      className="px-3.5 py-2 rounded-xl text-xs font-bold text-rose-300 bg-rose-500/15 border border-rose-500/35"
+                                      title={sessionStatus.motivoBloqueo}
+                                    >
+                                      Clase Suspendida
+                                    </span>
+                                  );
+                                }
+
                                 if (isBooked) {
                                   return (
                                     <div className="flex items-center gap-2">
@@ -2094,6 +2166,14 @@ export default function TeacherPortalView({ initialTab = "mis_clases" }: { initi
                                         Cancelar
                                       </button>
                                     </div>
+                                  );
+                                }
+
+                                if (isFinished) {
+                                  return (
+                                    <span className="px-3.5 py-2 rounded-xl text-xs font-bold text-slate-400 bg-slate-800 border border-slate-700">
+                                      Finalizada
+                                    </span>
                                   );
                                 }
 

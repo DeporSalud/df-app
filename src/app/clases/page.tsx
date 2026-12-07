@@ -62,9 +62,11 @@ import {
   syncReservasFromSupabase,
   getOpenClassSessionStatus,
   getHorasRestantesParaSesion,
-  verificarYSuspenderSesionesBajoAforo
+  verificarYSuspenderSesionesBajoAforo,
+  hydrateSuspendedSessionsFromClasses,
+  checkClassSessionSuspendedLive
 } from "@/lib/openClassService";
-import { publishSyncEvent } from "@/lib/syncEventBus";
+import { publishSyncEvent, subscribeSyncEvent } from "@/lib/syncEventBus";
 import { 
   calculateBonoPriceAndMatricula, 
   calculateBonoExpirationDate,
@@ -157,13 +159,16 @@ function ClasesContent() {
     const handleUpdate = () => {
       if (timer) clearTimeout(timer);
       timer = setTimeout(() => {
+        fetchClasesAndAssignments(true);
         setReservasTick(prev => prev + 1);
-      }, 150);
+      }, 200);
     };
+    const unsubBus = subscribeSyncEvent("df_reservas_updated", handleUpdate);
     window.addEventListener("df_reservas_updated", handleUpdate);
     window.addEventListener("storage", handleUpdate);
     return () => {
       if (timer) clearTimeout(timer);
+      unsubBus();
       window.removeEventListener("df_reservas_updated", handleUpdate);
       window.removeEventListener("storage", handleUpdate);
     };
@@ -298,6 +303,10 @@ function ClasesContent() {
         .from("clases_cuadrante")
         .select("*");
 
+      if (allCuadranteClasses && allCuadranteClasses.length > 0) {
+        hydrateSuspendedSessionsFromClasses(allCuadranteClasses, { replaceAll: true });
+      }
+
       let openList = (allCuadranteClasses || []).filter(c => isOpenClassCuadrante(c));
 
       if (openList.length > 0) {
@@ -381,12 +390,13 @@ function ClasesContent() {
   const handleOpenBookingModal = (clase: any) => {
     if (!currentStudent?.id) return;
 
-    // Check minimum attendance (4 students) & 5-hour cutoff rule
+    // Check suspension & capacity status
     const sessionStatus = getOpenClassSessionStatus(
       clase.id,
       selectedCalendarDay.dateISO,
       clase.hora_inicio,
-      clase.aforo_maximo || 20
+      clase.aforo_maximo || 20,
+      clase
     );
 
     if (!sessionStatus.puedeReservar) {
@@ -572,12 +582,24 @@ function ClasesContent() {
         throw new Error(`No dispones de clases restantes en tu bono (${currentBalance}). Adquiere un nuevo bono para reservar.`);
       }
 
-      // 3. Pre-check: Strict 5-Hour Cutoff Real-Time Re-validation
+      // 3. Pre-check: Live Supabase Suspension & Session Availability Re-validation
+      const liveSusp = await checkClassSessionSuspendedLive(classUUID, sessionDate);
+      if (liveSusp.suspended) {
+        fetchClasesAndAssignments(true);
+        setBookingConfirmationModal({ isOpen: false, clase: null, calendarDay: null });
+        throw new Error(
+          liveSusp.reason
+            ? `Esta clase ha sido suspendida por Administración (${liveSusp.reason}) y no admite reservas.`
+            : "Esta clase ha sido suspendida por Administración y no admite reservas."
+        );
+      }
+
       const sessionStatus = getOpenClassSessionStatus(
         classUUID,
         sessionDate,
         clase.hora_inicio,
-        maxCapacity
+        maxCapacity,
+        clase
       );
       if (!sessionStatus.puedeReservar) {
         throw new Error(sessionStatus.motivoBloqueo || "Plazo de reserva cerrado para esta sesión.");
@@ -1336,19 +1358,20 @@ function ClasesContent() {
                     clase.id,
                     selectedCalendarDay.dateISO,
                     clase.hora_inicio,
-                    clase.aforo_maximo || 20
+                    clase.aforo_maximo || 20,
+                    clase
                   );
 
                   return (
                     <div 
                       key={clase.id} 
                       className={`rounded-3xl border p-5 relative overflow-hidden transition-all shadow-xl ${
-                        isReservedForThisDate 
+                        sessionStatus.status === "suspendida_aforo_minimo"
+                          ? "bg-gradient-to-r from-rose-950/30 via-[var(--color-bg-card)] to-[var(--color-bg-card)] border-rose-500/45 opacity-95"
+                          : isReservedForThisDate 
                           ? "bg-gradient-to-r from-emerald-500/15 via-[var(--color-bg-card)] to-[var(--color-bg-card)] border-emerald-500/60" 
                           : isRotativa
                           ? "bg-gradient-to-r from-purple-950/30 via-[var(--color-bg-card)] to-[var(--color-bg-card)] border-purple-500/40"
-                          : sessionStatus.status === "suspendida_aforo_minimo"
-                          ? "bg-gradient-to-r from-rose-950/20 via-[var(--color-bg-card)] to-[var(--color-bg-card)] border-rose-500/30 opacity-90"
                           : isFormacion
                           ? "bg-gradient-to-r from-purple-500/10 to-[var(--color-bg-card)] border-purple-500/30"
                           : "bg-[var(--color-bg-card)] border-[var(--color-border)] hover:border-amber-400/50"
@@ -1390,7 +1413,11 @@ function ClasesContent() {
                       </div>
 
                       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mt-4 pt-3 border-t border-[var(--color-border)]">
-                        {(() => {
+                        {sessionStatus.status === "suspendida_aforo_minimo" ? (
+                          <span className="text-xs text-rose-300/90 font-medium leading-snug">
+                            {sessionStatus.motivoBloqueo || "Sesión cancelada por Administración. No admite reservas."}
+                          </span>
+                        ) : (() => {
                           const reservasCount = getSesionReservasCount(clase.id, selectedCalendarDay.dateISO);
                           const maxCapacity = clase.aforo_maximo || 20;
                           const plazasLibres = Math.max(0, maxCapacity - reservasCount);
@@ -1401,7 +1428,12 @@ function ClasesContent() {
                           );
                         })()}
 
-                        {isReservedForThisDate ? (
+                        {sessionStatus.status === "suspendida_aforo_minimo" ? (
+                          <span className="text-xs font-bold text-rose-300 bg-rose-500/15 px-3.5 py-1.5 rounded-xl border border-rose-500/35 flex items-center gap-1.5 shadow-sm" title={sessionStatus.motivoBloqueo}>
+                            <AlertCircle size={15} className="shrink-0" />
+                            <span>Clase Suspendida por Administración</span>
+                          </span>
+                        ) : isReservedForThisDate ? (
                           <div className="flex items-center gap-2 flex-wrap">
                             <span className="text-xs font-bold text-emerald-400 bg-emerald-500/15 px-3.5 py-1.5 rounded-xl border border-emerald-500/30 flex items-center gap-1.5">
                               <CheckCircle2 size={15} />
@@ -1418,11 +1450,6 @@ function ClasesContent() {
                               </button>
                             )}
                           </div>
-                        ) : sessionStatus.status === "suspendida_aforo_minimo" ? (
-                          <span className="text-xs font-bold text-rose-400 bg-rose-500/15 px-3.5 py-1.5 rounded-xl border border-rose-500/30 flex items-center gap-1.5 shadow-sm" title={sessionStatus.motivoBloqueo}>
-                            <AlertCircle size={15} className="shrink-0" />
-                            <span>Clase Suspendida por Administración</span>
-                          </span>
                         ) : sessionStatus.status === "finalizada" ? (
                           <span className="text-xs font-bold text-slate-400 bg-slate-800/60 px-3.5 py-1.5 rounded-xl border border-slate-700 flex items-center gap-1.5">
                             <Clock size={15} />
