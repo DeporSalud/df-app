@@ -170,6 +170,7 @@ const StudentContext = createContext<StudentContextType | undefined>(undefined);
 
 export function StudentProvider({ children }: { children: ReactNode }) {
   const pathname = usePathname();
+  const isPilatesRoute = Boolean(pathname?.startsWith("/pilates"));
   const [userRole, setUserRoleState] = useState<UserRole>(() => {
     if (typeof window !== "undefined") {
       const saved = localStorage.getItem("df_auth_role");
@@ -349,6 +350,10 @@ export function StudentProvider({ children }: { children: ReactNode }) {
   };
 
   useEffect(() => {
+    if (isPilatesRoute) {
+      setIsLoading(false);
+      return;
+    }
     if (typeof window !== "undefined") {
       const urlParams = new URLSearchParams(window.location.search);
       if (
@@ -396,13 +401,14 @@ export function StudentProvider({ children }: { children: ReactNode }) {
 
   // Refrescar sesión del alumno desde Supabase al cambiar de pantalla (/clases, /mis-clases, /perfil, /recargar, /ventajas)
   useEffect(() => {
-    if (pathname) {
+    if (pathname && !pathname.startsWith("/pilates")) {
       fetchStudents();
     }
   }, [pathname]);
 
   // Real-time cross-device sync reactivity (R7.1 & R7.2)
   useEffect(() => {
+    if (isPilatesRoute) return;
     let timer: NodeJS.Timeout | null = null;
     const triggerRefetch = () => {
       if (timer) clearTimeout(timer);

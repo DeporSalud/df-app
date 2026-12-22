@@ -11,6 +11,19 @@ const nextConfig: NextConfig = {
   async headers() {
     return [
       {
+        source: "/pilates/sw.js",
+        headers: [
+          {
+            key: "Service-Worker-Allowed",
+            value: "/pilates",
+          },
+          {
+            key: "Cache-Control",
+            value: "no-store, no-cache, must-revalidate, max-age=0",
+          },
+        ],
+      },
+      {
         source: "/((?!_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp|woff2?|css|js)).*)",
         headers: [
           {

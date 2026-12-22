@@ -120,3 +120,37 @@ dialog::backdrop {
   filter: none !important;
   display: block;
 }
+
+/* Aislamiento visual completo Modo Claro Apple para /pilates (ezg pilates · Deporsalud) */
+html:has(.pilates-shell),
+body:has(.pilates-shell) {
+  color-scheme: light;
+  background-color: #f5f5f7;
+  color: #111827;
+}
+
+.pilates-shell {
+  color-scheme: light;
+  background-color: #f5f5f7;
+  color: #111827;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", var(--font-body, "Poppins"), "Segoe UI", Roboto, sans-serif;
+}
+
+.pilates-shell h1,
+.pilates-shell h2,
+.pilates-shell h3,
+.pilates-shell .pilates-heading {
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", var(--font-body, "Poppins"), "Segoe UI", Roboto, sans-serif;
+  color: #111827;
+  letter-spacing: -0.015em;
+}
+
+.pilates-shell input:-webkit-autofill,
+.pilates-shell input:-webkit-autofill:hover,
+.pilates-shell input:-webkit-autofill:focus,
+.pilates-shell input:-webkit-autofill:active {
+  -webkit-box-shadow: 0 0 0 50px #ffffff inset !important;
+  -webkit-text-fill-color: #111827 !important;
+  caret-color: #0f766e !important;
+  transition: background-color 5000s ease-in-out 0s;
+}
